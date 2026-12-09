@@ -1,27 +1,31 @@
 import 'dotenv/config'
-import express from 'express'
-import cors from 'cors'
-import helmet from 'helmet'
-import morgan from 'morgan'
+import app from './app.js'
 import { env } from './config/env.js'
-import healthRouter from './routes/health.js'
-import { errorHandler } from './middleware/errorHandler.js'
+import { connectRateLimitRedis, closeRateLimitRedis } from './middleware/rateLimit.js'
+import { startCleanupWorker, stopCleanupWorker } from './jobs/mediaCleanup.js'
 
-const app = express()
+async function start() {
+  if (env.NODE_ENV === 'production') {
+    await connectRateLimitRedis()
+  }
+  const server = app.listen(env.PORT, () => {
+    console.log(`Backend running on http://localhost:${env.PORT}`)
+  })
 
-app.use(helmet())
-app.use(cors({ origin: env.FRONTEND_URL, credentials: true }))
-app.use(morgan('dev'))
-app.use(express.json())
+  startCleanupWorker()
 
-app.use('/api', healthRouter)
+  const shutdown = async () => {
+    console.log('Shutting down gracefully...')
+    await stopCleanupWorker()
+    server.close()
+    await closeRateLimitRedis()
+    process.exit(0)
+  }
+  process.on('SIGINT', shutdown)
+  process.on('SIGTERM', shutdown)
+}
 
-app.use((req, res) => {
-  res.status(404).json({ error: 'Not Found', message: 'Route not found' })
-})
-
-app.use(errorHandler)
-
-app.listen(env.PORT, () => {
-  console.log(`Backend running on http://localhost:${env.PORT}`)
+start().catch((err) => {
+  console.error('Startup failed:', err.message)
+  process.exit(1)
 })
