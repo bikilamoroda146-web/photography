@@ -1,4 +1,5 @@
 import { Router } from 'express'
+import multer from 'multer'
 import { validateOrigin } from '../middleware/originValidation.js'
 import { csrfMiddleware } from '../middleware/csrf.js'
 import { authenticateSession } from '../middleware/auth.js'
@@ -16,6 +17,33 @@ import {
   updateServiceDetailsSchema,
   updateServiceActiveSchema,
 } from '../validation/serviceSchemas.js'
+import {
+  validateImageFile,
+  uploadImage,
+  deleteImage,
+} from '../services/cloudinaryService.js'
+import { prisma } from '../lib/prisma.js'
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024 },
+})
+
+function handleMulterError(err, req, res, next) {
+  if (err) {
+    if (err.code === 'LIMIT_FILE_SIZE') {
+      return res.status(400).json({
+        error: 'Request Error',
+        message: 'Image file must be smaller than 5 MB.',
+      })
+    }
+    return res.status(400).json({
+      error: 'Request Error',
+      message: err.message,
+    })
+  }
+  next()
+}
 
 const router = Router()
 
@@ -107,6 +135,83 @@ router.post(
       return res.status(201).json({ ok: true, service })
     } catch (error) {
       return handleServiceError(res, error)
+    }
+  }
+)
+
+// ============================================================
+// Admin service image upload
+// ============================================================
+
+router.post(
+  '/admin/services/upload',
+  validateOrigin,
+  csrfMiddleware,
+  authenticateSession,
+  requireRole('ADMIN'),
+  upload.single('image'),
+  handleMulterError,
+  async (req, res) => {
+    let uploadedResult = null
+    let mediaRecord = null
+
+    try {
+      validateImageFile(req.file)
+
+      uploadedResult = await uploadImage(req.file.buffer, {
+        folder: 'sami-photography/services',
+        public_id: `service_${req.user.id}_${Date.now()}`,
+      })
+
+      mediaRecord = await prisma.media.create({
+        data: {
+          publicId: uploadedResult.publicId,
+          url: uploadedResult.url,
+          secureUrl: uploadedResult.secureUrl,
+          mimeType: uploadedResult.mimeType,
+          sizeBytes: uploadedResult.sizeBytes,
+          width: uploadedResult.width,
+          height: uploadedResult.height,
+          kind: 'service',
+        },
+      })
+
+      return res.status(201).json({
+        ok: true,
+        media: {
+          mediaId: mediaRecord.id,
+          publicId: mediaRecord.publicId,
+          url: mediaRecord.url,
+          secureUrl: mediaRecord.secureUrl,
+          mimeType: mediaRecord.mimeType,
+          sizeBytes: mediaRecord.sizeBytes,
+          width: mediaRecord.width,
+          height: mediaRecord.height,
+        },
+      })
+    } catch (error) {
+      if (uploadedResult && uploadedResult.publicId) {
+        try {
+          await deleteImage(uploadedResult.publicId)
+        } catch {}
+      }
+      if (mediaRecord) {
+        try {
+          await prisma.media.delete({ where: { id: mediaRecord.id } })
+        } catch {}
+      }
+
+      const isValidationError =
+        error.message === 'No image file provided.' ||
+        error.message === 'Only JPEG, PNG, and WebP images are allowed.' ||
+        error.message === 'Image file must be smaller than 5 MB.' ||
+        error.message === 'Image file is empty.'
+
+      const status = isValidationError ? 400 : (error.statusCode || error.status || 500)
+      return res.status(status).json({
+        error: status >= 500 ? 'Internal Server Error' : 'Request Error',
+        message: error.message || 'Something went wrong',
+      })
     }
   }
 )

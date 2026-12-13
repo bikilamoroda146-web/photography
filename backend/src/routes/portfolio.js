@@ -11,6 +11,7 @@ import {
   createPortfolioProject,
   updatePortfolioProject,
   updatePortfolioPublishedStatus,
+  bulkUpdatePortfolioPublishedStatus,
   deletePortfolioProject,
 } from '../services/portfolioService.js'
 import {
@@ -23,6 +24,7 @@ import {
   createPortfolioProjectSchema,
   updatePortfolioProjectSchema,
   updatePortfolioPublishedSchema,
+  bulkUpdatePortfolioPublishedSchema,
 } from '../validation/portfolioSchemas.js'
 
 const upload = multer({
@@ -136,6 +138,27 @@ router.post(
     try {
       const project = await createPortfolioProject(parsed.data)
       return res.status(201).json({ ok: true, project })
+    } catch (error) {
+      return handleServiceError(res, error)
+    }
+  }
+)
+
+router.put(
+  '/admin/portfolio/bulk-published',
+  validateOrigin,
+  csrfMiddleware,
+  authenticateSession,
+  requireRole('ADMIN'),
+  async (req, res) => {
+    const parsed = bulkUpdatePortfolioPublishedSchema.safeParse(req.body)
+    if (!parsed.success) {
+      return handleValidationError(res, parsed)
+    }
+
+    try {
+      const result = await bulkUpdatePortfolioPublishedStatus(parsed.data.published)
+      return res.json({ ok: true, updated: result.updated, published: result.published })
     } catch (error) {
       return handleServiceError(res, error)
     }

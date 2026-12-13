@@ -12,7 +12,7 @@ vi.mock('../../../src/config/cloudinary.js', () => {
   }
 })
 
-import { cloudinary } from '../../../src/config/cloudinary.js'
+import { cloudinary, isCloudinaryConfigured } from '../../../src/config/cloudinary.js'
 import {
   validateImageFile,
   uploadImage,
@@ -26,6 +26,7 @@ const mockDestroy = cloudinary.uploader.destroy
 
 beforeEach(() => {
   vi.resetAllMocks()
+  isCloudinaryConfigured.mockReturnValue(true)
 })
 
 describe('cloudinaryService.js', () => {
@@ -108,6 +109,23 @@ describe('cloudinaryService.js', () => {
       expect(result.height).toBe(512)
     })
 
+    it('rejects when Cloudinary is not configured', async () => {
+      isCloudinaryConfigured.mockReturnValue(false)
+
+      await expect(uploadImage(Buffer.from('fake-image-data'))).rejects.toThrow(
+        'Image upload service is not configured.'
+      )
+      expect(mockUploadStream).not.toHaveBeenCalled()
+    })
+
+    it('wraps synchronous SDK throws with a generic message', async () => {
+      mockUploadStream.mockImplementation(() => {
+        throw new Error('Must supply api_key')
+      })
+
+      await expect(uploadImage(Buffer.from('fake-image-data'))).rejects.toThrow('Cloudinary upload failed.')
+    })
+
     it('rejects when Cloudinary upload fails', async () => {
       const buffer = Buffer.from('fake-image-data')
 
@@ -155,6 +173,21 @@ describe('cloudinaryService.js', () => {
 
     it('rejects on deletion failure', async () => {
       mockDestroy.mockResolvedValue({ result: 'error' })
+
+      await expect(deleteImage('public-id-123')).rejects.toThrow('Cloudinary deletion failed.')
+    })
+
+    it('rejects when Cloudinary is not configured', async () => {
+      isCloudinaryConfigured.mockReturnValue(false)
+
+      await expect(deleteImage('public-id-123')).rejects.toThrow(
+        'Image upload service is not configured.'
+      )
+      expect(mockDestroy).not.toHaveBeenCalled()
+    })
+
+    it('wraps SDK deletion rejections with a generic message', async () => {
+      mockDestroy.mockRejectedValue(new Error('Must supply api_key'))
 
       await expect(deleteImage('public-id-123')).rejects.toThrow('Cloudinary deletion failed.')
     })

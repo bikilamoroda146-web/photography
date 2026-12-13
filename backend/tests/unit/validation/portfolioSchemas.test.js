@@ -53,10 +53,14 @@ describe('createPortfolioProjectSchema', () => {
     expect(result.success).toBe(false)
   })
 
-  it('passes with null mediaId', () => {
+  it('fails with null mediaId', () => {
     const result = createPortfolioProjectSchema.safeParse({ ...validData, mediaId: null })
-    expect(result.success).toBe(true)
-    expect(result.data.mediaId).toBeNull()
+    expect(result.success).toBe(false)
+  })
+
+  it('fails with missing mediaId', () => {
+    const result = createPortfolioProjectSchema.safeParse({ title: 'Test', category: 'Portraits', description: 'Desc' })
+    expect(result.success).toBe(false)
   })
 
   it('fails with extra fields', () => {
@@ -91,10 +95,10 @@ describe('updatePortfolioProjectSchema', () => {
     expect(result.success).toBe(true)
   })
 
-  it('passes with mediaId null', () => {
-    const result = updatePortfolioProjectSchema.safeParse({ mediaId: null })
+  it('passes with valid mediaId', () => {
+    const result = updatePortfolioProjectSchema.safeParse({ mediaId: '550e8400-e29b-41d4-a716-446655440000' })
     expect(result.success).toBe(true)
-    expect(result.data.mediaId).toBeNull()
+    expect(result.data.mediaId).toBe('550e8400-e29b-41d4-a716-446655440000')
   })
 
   it('fails with empty object', () => {
@@ -105,6 +109,11 @@ describe('updatePortfolioProjectSchema', () => {
 
   it('fails with invalid mediaId', () => {
     const result = updatePortfolioProjectSchema.safeParse({ mediaId: 'not-uuid' })
+    expect(result.success).toBe(false)
+  })
+
+  it('fails with null mediaId', () => {
+    const result = updatePortfolioProjectSchema.safeParse({ mediaId: null })
     expect(result.success).toBe(false)
   })
 

@@ -4,36 +4,15 @@ import { ArrowLeft, CalendarDays, LayoutDashboard, LogOut, Menu, Settings, UserR
 import { NAV, SITE } from '../data/data'
 import CustomerAvatar from './CustomerAvatar'
 import { usePublicServices, usePublicSettings } from '../hooks/usePublicData'
-import { CUSTOMER_SESSION_CHANGED, endDemoSession, getCustomer, getDemoSession } from '../services/customerService'
+import { useAuth } from '../contexts/AuthContext'
 
-function Navbar() {
+export function Navbar() {
   const [open, setOpen] = useState(false)
-  const [auth, setAuth] = useState(() => {
-    try {
-      return { session: getDemoSession(), error: '' }
-    } catch (error) {
-      return { session: null, error: error.message || 'Customer session could not be read.' }
-    }
-  })
+  const { user, loading, logout, error } = useAuth()
   const [signOutError, setSignOutError] = useState('')
   const navigate = useNavigate()
   const location = useLocation()
   const link = ({ isActive }) => `border-b pb-1 transition ${isActive ? 'border-gold text-gold' : 'border-transparent hover:border-beige'}`
-  useEffect(() => {
-    function refreshSession() {
-      try {
-        setAuth({ session: getDemoSession(), error: '' })
-      } catch (error) {
-        setAuth({ session: null, error: error.message || 'Customer session could not be read.' })
-      }
-    }
-    window.addEventListener(CUSTOMER_SESSION_CHANGED, refreshSession)
-    window.addEventListener('storage', refreshSession)
-    return () => {
-      window.removeEventListener(CUSTOMER_SESSION_CHANGED, refreshSession)
-      window.removeEventListener('storage', refreshSession)
-    }
-  }, [])
   useEffect(() => {
     if (!open) return undefined
     const onKeyDown = (event) => {
@@ -47,22 +26,26 @@ function Navbar() {
   function signOut() {
     setSignOutError('')
     try {
-      endDemoSession()
-      setAuth({ session: null, error: '' })
+      logout()
       setOpen(false)
       navigate('/', { replace: true })
-    } catch (error) {
-      setSignOutError(error.message || 'Unable to sign out.')
+    } catch (signOutError) {
+      setSignOutError(signOutError.message || 'Unable to sign out.')
     }
   }
 
-  const desktopAuthLinks = auth.session
-    ? <>
-      <Link to="/dashboard/profile" state={{ editProfile: true }} aria-label="Open your profile editor" className="inline-flex rounded-full transition hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-gold focus-visible:outline-offset-2">
-        <CustomerAvatar email={auth.session.email} name="Customer" className="h-7 w-7 cursor-pointer text-xs" />
-      </Link>
-      <button type="button" onClick={signOut} className="inline-flex items-center gap-2 text-xs uppercase tracking-widest hover:text-gold"><LogOut aria-hidden="true" size={16} />Sign Out</button>
-    </>
+  const desktopAuthLinks = user
+    ? user.role === 'admin'
+      ? <>
+          <Link to="/admin" className="text-xs uppercase tracking-widest hover:text-gold">Admin Dashboard</Link>
+          <button type="button" onClick={signOut} className="inline-flex items-center gap-2 text-xs uppercase tracking-widest hover:text-gold"><LogOut aria-hidden="true" size={16} />Sign Out</button>
+        </>
+      : <>
+          <Link to="/dashboard/profile" state={{ editProfile: true }} aria-label="Open your profile editor" className="inline-flex rounded-full transition hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-gold focus-visible:outline-offset-2">
+            <CustomerAvatar email={user.email} name="Customer" className="h-7 w-7 cursor-pointer text-xs" />
+          </Link>
+          <button type="button" onClick={signOut} className="inline-flex items-center gap-2 text-xs uppercase tracking-widest hover:text-gold"><LogOut aria-hidden="true" size={16} />Sign Out</button>
+        </>
     : <>
       <Link to="/signin" className="text-xs uppercase tracking-widest hover:text-gold">Sign In</Link>
       <Link to="/signup" className="text-xs uppercase tracking-widest hover:text-gold">Sign Up</Link>
@@ -81,9 +64,12 @@ function Navbar() {
       {open && <div id="mobile-public-navigation" className="fade bg-rich/95 px-5 pb-6 md:hidden">
         <nav aria-label="Mobile main" className="space-y-1">
           {NAV.map(([p, l]) => <NavLink key={p} to={p} end onClick={() => setOpen(false)} className={({ isActive }) => `block border-b py-3 text-sm uppercase tracking-widest ${isActive ? 'border-gold text-gold' : 'border-white/10 text-ivory'}`}>{l}</NavLink>)}
-          {auth.session ? <>
+          {user ? user.role === 'admin' ? <>
+            <Link to="/admin" onClick={() => setOpen(false)} className="block border-b border-white/10 py-3 text-sm uppercase tracking-widest">Admin Dashboard</Link>
+            <button type="button" onClick={signOut} className="flex w-full items-center gap-2 border-b border-white/10 py-3 text-left text-sm uppercase tracking-widest"><LogOut aria-hidden="true" size={16} />Sign Out</button>
+          </> : <>
             <Link to="/dashboard/profile" state={{ editProfile: true }} onClick={() => setOpen(false)} aria-label="Open your profile editor" className="flex min-h-11 w-11 items-center justify-center rounded-full border-b border-white/10 py-2 transition hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-gold focus-visible:outline-offset-2">
-              <CustomerAvatar email={auth.session.email} name="Customer" className="h-7 w-7 cursor-pointer text-xs" />
+              <CustomerAvatar email={user.email} name="Customer" className="h-7 w-7 cursor-pointer text-xs" />
             </Link>
             <button type="button" onClick={signOut} className="flex w-full items-center gap-2 border-b border-white/10 py-3 text-left text-sm uppercase tracking-widest"><LogOut aria-hidden="true" size={16} />Sign Out</button>
           </> : <>
@@ -93,10 +79,10 @@ function Navbar() {
           </>}
         </nav>
       </div>}
-      {(auth.error || signOutError) && <p role="alert" className="mx-auto max-w-7xl px-5 text-xs text-red-200 md:px-10">{auth.error || signOutError}</p>}
+      {(error || signOutError) && <p role="alert" className="mx-auto max-w-7xl px-5 text-xs text-red-200 md:px-10">{error || signOutError}</p>}
     </header>)
 }
-function Footer() {
+export function Footer() {
   const { services, error: servicesError } = usePublicServices()
   const { settings } = usePublicSettings()
   return (
@@ -120,6 +106,7 @@ export function DashboardLayout() {
   const drawerWasOpen = useRef(false)
   const location = useLocation()
   const navigate = useNavigate()
+  const { user, loading, logout } = useAuth()
   useEffect(() => {
     if (!open) {
       if (drawerWasOpen.current) menuButton.current?.focus()
@@ -137,19 +124,10 @@ export function DashboardLayout() {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [open])
-  let session
-  try {
-    session = getDemoSession()
-  } catch (storageError) {
-    return <main className="grid min-h-screen place-items-center px-5 text-center"><div><h1 className="font-serif text-2xl">Customer demo unavailable</h1><p role="alert" className="mt-3 max-w-md text-sm leading-6 text-muted">{storageError.message}</p><Link to="/" className="mt-5 inline-block text-xs uppercase tracking-wider underline underline-offset-4">Return to the public site</Link></div></main>
-  }
-  if (!session || session.role !== 'customer') return <Navigate to="/signin" replace state={{ from: location.pathname }} />
-  let customer
-  try {
-    customer = getCustomer(session.email)
-  } catch (storageError) {
-    return <main className="grid min-h-screen place-items-center px-5 text-center"><div><h1 className="font-serif text-2xl">Customer demo unavailable</h1><p role="alert" className="mt-3 max-w-md text-sm leading-6 text-muted">{storageError.message}</p><Link to="/" className="mt-5 inline-block text-xs uppercase tracking-wider underline underline-offset-4">Return to the public site</Link></div></main>
-  }
+
+  if (loading) return <main className="grid min-h-screen place-items-center px-5 text-center"><div><h1 className="font-serif text-2xl">Loading your account…</h1></div></main>
+  if (!user || user.role !== 'customer') return <Navigate to="/signin" replace state={{ from: location.pathname }} />
+
   const items = [
     { to: '/dashboard', label: 'Overview', icon: LayoutDashboard, end: true },
     { to: '/dashboard/bookings', label: 'My Bookings', icon: CalendarDays },
@@ -160,7 +138,7 @@ export function DashboardLayout() {
   function signOut() {
     if (!window.confirm('Sign out of your customer session?')) return
     try {
-      endDemoSession()
+      logout()
       navigate('/', { replace: true })
     } catch (signOutError) {
       setError(signOutError.message || 'Unable to sign out.')
@@ -176,9 +154,9 @@ export function DashboardLayout() {
         </div>
         <div className="border-b border-white/10 px-5 py-5">
           <Link to="/dashboard/profile" state={{ editProfile: true }} aria-label="Edit your profile and profile photo" className="inline-flex rounded-full transition hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-gold focus-visible:outline-offset-2" onClick={() => setOpen(false)}>
-            <CustomerAvatar email={session.email} name={customer.name} className="h-10 w-10 cursor-pointer text-lg" />
+            <CustomerAvatar email={user.email} name={user.name} className="h-10 w-10 cursor-pointer text-lg" />
           </Link>
-          <p className="mt-3 truncate text-sm font-medium">{customer.name}</p><p className="mt-1 truncate text-xs text-beige">{session.email}</p>
+          <p className="mt-3 truncate text-sm font-medium">{user.name}</p><p className="mt-1 truncate text-xs text-beige">{user.email}</p>
         </div>
         <nav aria-label="Customer dashboard" className="flex-1 space-y-1 px-3 py-5">
           <p className="px-3 pb-2 text-[9px] uppercase tracking-[.2em] text-muted">Workspace</p>
@@ -205,15 +183,16 @@ export function DashboardLayout() {
             <button ref={menuButton} type="button" className="grid h-10 w-10 place-items-center border border-beige text-char hover:border-gold md:hidden" aria-label="Open navigation menu" aria-expanded={open} aria-controls="customer-navigation" onClick={() => setOpen(true)}><Menu size={19} /></button>
             <span className="text-[10px] uppercase tracking-[.18em] text-muted">Customer dashboard</span>
           </div>
-          <Link to="/dashboard/profile" state={{ editProfile: true }} aria-label={`Edit profile for ${customer.name}`} className="flex min-h-10 items-center gap-2 rounded-sm text-xs text-char hover:text-gold focus-visible:outline focus-visible:outline-2 focus-visible:outline-gold focus-visible:outline-offset-2">
-            <CustomerAvatar email={session.email} name={customer.name} className="h-8 w-8 text-sm text-char" />
-            <span className="hidden text-right sm:block"><span className="block">{customer.name}</span><span className="block text-[10px] text-muted">{session.email}</span></span>
+          <Link to="/dashboard/profile" state={{ editProfile: true }} aria-label={`Edit profile for ${user.name}`} className="flex min-h-10 items-center gap-2 rounded-sm text-xs text-char hover:text-gold focus-visible:outline focus-visible:outline-2 focus-visible:outline-gold focus-visible:outline-offset-2">
+            <CustomerAvatar email={user.email} name={user.name} className="h-8 w-8 text-sm text-char" />
+            <span className="hidden text-right sm:block"><span className="block">{user.name}</span><span className="block text-[10px] text-muted">{user.email}</span></span>
           </Link>
         </header>
         <main className="fade mx-auto w-full max-w-[1440px] px-4 py-7 sm:px-7 sm:py-9 lg:px-10 lg:py-10">
-          <p className="mb-7 border-l-2 border-gold bg-cream px-3 py-2 text-xs leading-5 text-muted">Frontend-only local accounts are not secure production authentication. Profiles, password hashes and bookings stay in this browser and are not shared across devices or browsers.</p>
+          <p className="mb-7 border-l-2 border-gold bg-cream px-3 py-2 text-xs leading-5 text-muted">Your account is managed by the server. Your profile and bookings are associated with your server session.</p>
           <Outlet />
         </main>
       </div>
-    </div>)
+    </div>
+  )
 }

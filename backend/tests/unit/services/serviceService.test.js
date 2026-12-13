@@ -49,6 +49,31 @@ const mockServices = [
   },
 ]
 
+function mockCleanupTransaction(updated, { referencedByPhoto = false } = {}) {
+  const tx = {
+    service: {
+      update: vi.fn().mockResolvedValue(updated),
+      findFirst: vi.fn().mockResolvedValue(null),
+    },
+    photo: {
+      findFirst: vi.fn().mockResolvedValue(referencedByPhoto ? { id: 'photo-1' } : null),
+    },
+    customerProfile: {
+      findFirst: vi.fn().mockResolvedValue(null),
+    },
+    media: {
+      findUnique: vi.fn().mockResolvedValue({ publicId: 'sami-photography/services/old' }),
+      delete: vi.fn().mockResolvedValue({}),
+    },
+    mediaCleanup: {
+      create: vi.fn().mockResolvedValue({}),
+    },
+    $queryRaw: vi.fn().mockResolvedValue([]),
+  }
+  vi.spyOn(prisma, '$transaction').mockImplementation(async (callback) => callback(tx))
+  return tx
+}
+
 describe('serviceService.js', () => {
   beforeEach(() => {
     vi.resetAllMocks()
@@ -71,10 +96,22 @@ describe('serviceService.js', () => {
         fixedPrice: '1500.00',
         currency: 'ETB',
         imageMediaId: null,
+        imageUrl: null,
         active: true,
         createdAt: service.createdAt,
         updatedAt: service.updatedAt,
       })
+    })
+
+    it('includes imageUrl when imageMedia relation is present', () => {
+      const serviceWithMedia = {
+        ...mockServices[2],
+        imageMedia: { secureUrl: 'https://cloudinary.com/service.jpg' },
+      }
+      const result = serializeService(serviceWithMedia)
+
+      expect(result.imageMediaId).toBe('media-1')
+      expect(result.imageUrl).toBe('https://cloudinary.com/service.jpg')
     })
   })
 
@@ -87,6 +124,7 @@ describe('serviceService.js', () => {
       expect(prisma.service.findMany).toHaveBeenCalledWith({
         where: { active: true },
         orderBy: { name: 'asc' },
+        include: { imageMedia: true },
       })
       expect(result).toHaveLength(2)
       expect(result[0].name).toBe('Portrait Photography')
@@ -110,6 +148,7 @@ describe('serviceService.js', () => {
 
       expect(prisma.service.findFirst).toHaveBeenCalledWith({
         where: { id: 'svc-1', active: true },
+        include: { imageMedia: true },
       })
       expect(result.id).toBe('svc-1')
     })
@@ -132,6 +171,7 @@ describe('serviceService.js', () => {
 
       expect(prisma.service.findMany).toHaveBeenCalledWith({
         orderBy: { name: 'asc' },
+        include: { imageMedia: true },
       })
       expect(result).toHaveLength(3)
       expect(result.map(s => s.name).sort()).toEqual(['Portrait Photography', 'Video Production', 'Wedding Photography'].sort())
@@ -164,6 +204,7 @@ describe('serviceService.js', () => {
           imageMediaId: null,
           active: true,
         },
+        include: { imageMedia: true },
       })
       expect(result.id).toBe('svc-new')
       expect(result.pricingType).toBe('FIXED')
@@ -192,6 +233,7 @@ describe('serviceService.js', () => {
           imageMediaId: null,
           active: true,
         },
+        include: { imageMedia: true },
       })
       expect(result.pricingType).toBe('CUSTOM')
       expect(result.fixedPrice).toBeNull()
@@ -251,6 +293,65 @@ describe('serviceService.js', () => {
       })
     })
 
+    it('rejects service imageMediaId with wrong media kind', async () => {
+      const mediaId = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890'
+      vi.spyOn(prisma.media, 'findUnique').mockResolvedValue({ id: mediaId, kind: 'photo' })
+
+      await expect(createService({
+        name: 'Portrait Photography',
+        description: 'Professional portrait sessions.',
+        pricingType: 'CUSTOM',
+        imageMediaId: mediaId,
+      })).rejects.toMatchObject({
+        statusCode: 400,
+        message: 'Invalid imageMediaId: media must be a service image.',
+      })
+    })
+
+    it('rejects imageMediaId already assigned to another service', async () => {
+      const mediaId = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890'
+      vi.spyOn(prisma.media, 'findUnique').mockResolvedValue({ id: mediaId, kind: 'service' })
+      vi.spyOn(prisma.service, 'findFirst').mockResolvedValue({ id: 'svc-other' })
+
+      await expect(createService({
+        name: 'Portrait Photography',
+        description: 'Professional portrait sessions.',
+        pricingType: 'CUSTOM',
+        imageMediaId: mediaId,
+      })).rejects.toMatchObject({
+        statusCode: 400,
+        message: 'Invalid imageMediaId: media is already assigned to another service.',
+      })
+    })
+
+    it('creates service with image and returns imageUrl', async () => {
+      const mediaId = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890'
+      vi.spyOn(prisma.media, 'findUnique').mockResolvedValue({ id: mediaId, kind: 'service' })
+      vi.spyOn(prisma.service, 'findFirst').mockResolvedValue(null)
+      vi.spyOn(prisma.service, 'findUnique').mockResolvedValue(null)
+      vi.spyOn(prisma.service, 'create').mockResolvedValue({
+        ...mockServices[2],
+        id: 'svc-new',
+        name: 'Portrait Photography',
+        imageMediaId: mediaId,
+        imageMedia: { secureUrl: 'https://cloudinary.com/service.jpg' },
+      })
+
+      const result = await createService({
+        name: 'Portrait Photography',
+        description: 'Professional portrait sessions.',
+        pricingType: 'CUSTOM',
+        imageMediaId: mediaId,
+      })
+
+      expect(prisma.service.findFirst).toHaveBeenCalledWith({
+        where: { imageMediaId: mediaId },
+        select: { id: true },
+      })
+      expect(result.imageMediaId).toBe(mediaId)
+      expect(result.imageUrl).toBe('https://cloudinary.com/service.jpg')
+    })
+
     it('rejects duplicate service name', async () => {
       vi.spyOn(prisma.service, 'findUnique').mockResolvedValue(mockServices[0])
 
@@ -303,6 +404,7 @@ describe('serviceService.js', () => {
       expect(prisma.service.update).toHaveBeenCalledWith({
         where: { id: 'svc-1' },
         data: { name: 'Updated Name' },
+        include: { imageMedia: true },
       })
       expect(result.name).toBe('Updated Name')
     })
@@ -329,6 +431,7 @@ describe('serviceService.js', () => {
       expect(prisma.service.update).toHaveBeenCalledWith({
         where: { id: 'svc-1' },
         data: { pricingType: 'CUSTOM', fixedPrice: null },
+        include: { imageMedia: true },
       })
       expect(result.pricingType).toBe('CUSTOM')
       expect(result.fixedPrice).toBeNull()
@@ -345,6 +448,7 @@ describe('serviceService.js', () => {
       expect(prisma.service.update).toHaveBeenCalledWith({
         where: { id: 'svc-1' },
         data: { fixedPrice: '2000.00' },
+        include: { imageMedia: true },
       })
       expect(result.fixedPrice).toBe('2000.00')
     })
@@ -361,20 +465,98 @@ describe('serviceService.js', () => {
       })
     })
 
-    it('allows clearing imageMediaId with null', async () => {
+    it('allows clearing imageMediaId with null and enqueues cleanup for old media', async () => {
       const existing = { ...mockServices[2] }
-      const updated = { ...mockServices[2], imageMediaId: null }
+      const updated = { ...mockServices[2], imageMediaId: null, imageMedia: null }
       vi.spyOn(prisma.service, 'findUnique').mockResolvedValue(existing)
-      vi.spyOn(prisma.media, 'findUnique').mockResolvedValue({ id: 'media-1' })
-      vi.spyOn(prisma.service, 'update').mockResolvedValue(updated)
+      const tx = mockCleanupTransaction(updated)
 
       const result = await updateService('svc-3', { imageMediaId: null })
 
-      expect(prisma.service.update).toHaveBeenCalledWith({
+      expect(tx.service.update).toHaveBeenCalledWith({
         where: { id: 'svc-3' },
         data: { imageMediaId: null },
+        include: { imageMedia: true },
       })
+      expect(tx.mediaCleanup.create).toHaveBeenCalledWith({
+        data: {
+          mediaId: 'media-1',
+          publicId: 'sami-photography/services/old',
+          status: 'PENDING',
+          nextRetryAt: expect.any(Date),
+        },
+      })
+      expect(tx.media.delete).toHaveBeenCalledWith({ where: { id: 'media-1' } })
       expect(result.imageMediaId).toBeNull()
+      expect(result.imageUrl).toBeNull()
+    })
+
+    it('replacing an image enqueues cleanup for the old unreferenced media', async () => {
+      const newMediaId = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890'
+      const existing = { ...mockServices[2] }
+      const updated = {
+        ...mockServices[2],
+        imageMediaId: newMediaId,
+        imageMedia: { secureUrl: 'https://cloudinary.com/new.jpg' },
+      }
+      vi.spyOn(prisma.service, 'findUnique').mockResolvedValue(existing)
+      vi.spyOn(prisma.media, 'findUnique').mockResolvedValue({ id: newMediaId, kind: 'service' })
+      vi.spyOn(prisma.service, 'findFirst').mockResolvedValue(null)
+      const tx = mockCleanupTransaction(updated)
+
+      const result = await updateService('svc-3', { imageMediaId: newMediaId })
+
+      expect(tx.mediaCleanup.create).toHaveBeenCalledWith({
+        data: expect.objectContaining({ mediaId: 'media-1', status: 'PENDING' }),
+      })
+      expect(tx.media.delete).toHaveBeenCalledWith({ where: { id: 'media-1' } })
+      expect(result.imageMediaId).toBe(newMediaId)
+      expect(result.imageUrl).toBe('https://cloudinary.com/new.jpg')
+    })
+
+    it('does not clean up old media still referenced by another record', async () => {
+      const newMediaId = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890'
+      const existing = { ...mockServices[2] }
+      const updated = { ...mockServices[2], imageMediaId: newMediaId }
+      vi.spyOn(prisma.service, 'findUnique').mockResolvedValue(existing)
+      vi.spyOn(prisma.media, 'findUnique').mockResolvedValue({ id: newMediaId, kind: 'service' })
+      vi.spyOn(prisma.service, 'findFirst').mockResolvedValue(null)
+      const tx = mockCleanupTransaction(updated, { referencedByPhoto: true })
+
+      const result = await updateService('svc-3', { imageMediaId: newMediaId })
+
+      expect(tx.mediaCleanup.create).not.toHaveBeenCalled()
+      expect(tx.media.delete).not.toHaveBeenCalled()
+      expect(result.imageMediaId).toBe(newMediaId)
+    })
+
+    it('rejects update with wrong media kind', async () => {
+      const existing = { ...mockServices[0] }
+      const mediaId = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890'
+      vi.spyOn(prisma.service, 'findUnique').mockResolvedValue(existing)
+      vi.spyOn(prisma.media, 'findUnique').mockResolvedValue({ id: mediaId, kind: 'avatar' })
+
+      await expect(updateService('svc-1', { imageMediaId: mediaId })).rejects.toMatchObject({
+        statusCode: 400,
+        message: 'Invalid imageMediaId: media must be a service image.',
+      })
+    })
+
+    it('rejects update with media assigned to another service', async () => {
+      const existing = { ...mockServices[0] }
+      const mediaId = 'a1b2c3d4-e5f6-7890-abcd-ef1234567890'
+      vi.spyOn(prisma.service, 'findUnique').mockResolvedValue(existing)
+      vi.spyOn(prisma.media, 'findUnique').mockResolvedValue({ id: mediaId, kind: 'service' })
+      vi.spyOn(prisma.service, 'findFirst').mockResolvedValue({ id: 'svc-other' })
+
+      await expect(updateService('svc-1', { imageMediaId: mediaId })).rejects.toMatchObject({
+        statusCode: 400,
+        message: 'Invalid imageMediaId: media is already assigned to another service.',
+      })
+      expect(prisma.service.findFirst).toHaveBeenCalledWith({
+        where: { imageMediaId: mediaId, id: { not: 'svc-1' } },
+        select: { id: true },
+      })
     })
 
     it('rejects duplicate name on update', async () => {
@@ -438,6 +620,7 @@ describe('serviceService.js', () => {
       expect(prisma.service.update).toHaveBeenCalledWith({
         where: { id: 'svc-2' },
         data: { active: true },
+        include: { imageMedia: true },
       })
       expect(result.active).toBe(true)
     })

@@ -26,9 +26,98 @@ function serializeService(service) {
     fixedPrice: service.fixedPrice,
     currency: service.currency,
     imageMediaId: service.imageMediaId,
+    imageUrl: service.imageMedia?.secureUrl ?? null,
     active: service.active,
     createdAt: service.createdAt,
     updatedAt: service.updatedAt,
+  }
+}
+
+async function validateImageMedia(imageMediaId, excludeServiceId = null) {
+  if (!imageMediaId) {
+    return null
+  }
+
+  const media = await prisma.media.findUnique({
+    where: { id: imageMediaId },
+  })
+  if (!media) {
+    throw badRequest('Invalid imageMediaId: media record not found.')
+  }
+  if (media.kind !== 'service') {
+    throw badRequest('Invalid imageMediaId: media must be a service image.')
+  }
+
+  const assignedService = await prisma.service.findFirst({
+    where: {
+      imageMediaId,
+      ...(excludeServiceId ? { id: { not: excludeServiceId } } : {}),
+    },
+    select: { id: true },
+  })
+  if (assignedService) {
+    throw badRequest('Invalid imageMediaId: media is already assigned to another service.')
+  }
+
+  return media
+}
+
+function toBadRequestIfUniqueViolation(error) {
+  if (error && error.code === 'P2002') {
+    const target = Array.isArray(error.meta?.target) ? error.meta.target.join(',') : ''
+    if (target.includes('imageMediaId')) {
+      throw badRequest('Invalid imageMediaId: media is already assigned to another service.')
+    }
+    throw badRequest('A service with this name already exists.')
+  }
+  throw error
+}
+
+async function isMediaReferencedElsewhere(client, mediaId) {
+  const [photo, customerProfile, service] = await Promise.all([
+    client.photo.findFirst({
+      where: { mediaId },
+      select: { id: true },
+    }),
+    client.customerProfile.findFirst({
+      where: { avatarMediaId: mediaId },
+      select: { id: true },
+    }),
+    client.service.findFirst({
+      where: { imageMediaId: mediaId },
+      select: { id: true },
+    }),
+  ])
+
+  return Boolean(photo || customerProfile || service)
+}
+
+async function enqueueMediaCleanupIfUnreferenced(tx, mediaId) {
+  if (!mediaId) {
+    return
+  }
+
+  const media = await tx.media.findUnique({
+    where: { id: mediaId },
+    select: { publicId: true },
+  })
+  if (!media) {
+    return
+  }
+
+  await tx.$queryRaw`SELECT 1 FROM "Media" WHERE id = ${mediaId} FOR UPDATE`
+
+  const referenced = await isMediaReferencedElsewhere(tx, mediaId)
+  if (!referenced) {
+    await tx.mediaCleanup.create({
+      data: {
+        mediaId,
+        publicId: media.publicId,
+        status: 'PENDING',
+        nextRetryAt: new Date(),
+      },
+    })
+    await tx.media.delete({ where: { id: mediaId } })
   }
 }
 
@@ -36,6 +125,7 @@ export async function getPublicServices() {
   const services = await prisma.service.findMany({
     where: { active: true },
     orderBy: { name: 'asc' },
+    include: { imageMedia: true },
   })
 
   return services.map(serializeService)
@@ -44,6 +134,7 @@ export async function getPublicServices() {
 export async function getPublicServiceById(id) {
   const service = await prisma.service.findFirst({
     where: { id, active: true },
+    include: { imageMedia: true },
   })
 
   if (!service) {
@@ -56,6 +147,7 @@ export async function getPublicServiceById(id) {
 export async function getAdminServices() {
   const services = await prisma.service.findMany({
     orderBy: { name: 'asc' },
+    include: { imageMedia: true },
   })
 
   return services.map(serializeService)
@@ -69,14 +161,7 @@ export async function createService(data) {
 
   const { name, description, pricingType, fixedPrice, currency, imageMediaId, active } = parsed.data
 
-  if (imageMediaId) {
-    const media = await prisma.media.findUnique({
-      where: { id: imageMediaId },
-    })
-    if (!media) {
-      throw badRequest('Invalid imageMediaId: media record not found.')
-    }
-  }
+  await validateImageMedia(imageMediaId)
 
   const existingService = await prisma.service.findUnique({
     where: { name: name.trim() },
@@ -85,17 +170,23 @@ export async function createService(data) {
     throw badRequest('A service with this name already exists.')
   }
 
-  const service = await prisma.service.create({
-    data: {
-      name: name.trim(),
-      description: description.trim(),
-      pricingType,
-      fixedPrice: fixedPrice ?? null,
-      currency: currency ?? 'ETB',
-      imageMediaId: imageMediaId ?? null,
-      active: active ?? true,
-    },
-  })
+  let service
+  try {
+    service = await prisma.service.create({
+      data: {
+        name: name.trim(),
+        description: description.trim(),
+        pricingType,
+        fixedPrice: fixedPrice ?? null,
+        currency: currency ?? 'ETB',
+        imageMediaId: imageMediaId ?? null,
+        active: active ?? true,
+      },
+      include: { imageMedia: true },
+    })
+  } catch (error) {
+    toBadRequestIfUniqueViolation(error)
+  }
 
   return serializeService(service)
 }
@@ -147,20 +238,38 @@ export async function updateService(id, data) {
 
   if (parsed.data.imageMediaId !== undefined) {
     if (parsed.data.imageMediaId) {
-      const media = await prisma.media.findUnique({
-        where: { id: parsed.data.imageMediaId },
-      })
-      if (!media) {
-        throw badRequest('Invalid imageMediaId: media record not found.')
-      }
+      await validateImageMedia(parsed.data.imageMediaId, id)
     }
     updateData.imageMediaId = parsed.data.imageMediaId
   }
 
-  const updated = await prisma.service.update({
-    where: { id },
-    data: updateData,
-  })
+  const oldImageMediaId = service.imageMediaId
+  const imageReplacedOrRemoved = oldImageMediaId
+    && parsed.data.imageMediaId !== undefined
+    && parsed.data.imageMediaId !== oldImageMediaId
+
+  let updated
+  try {
+    if (imageReplacedOrRemoved) {
+      updated = await prisma.$transaction(async (tx) => {
+        const result = await tx.service.update({
+          where: { id },
+          data: updateData,
+          include: { imageMedia: true },
+        })
+        await enqueueMediaCleanupIfUnreferenced(tx, oldImageMediaId)
+        return result
+      })
+    } else {
+      updated = await prisma.service.update({
+        where: { id },
+        data: updateData,
+        include: { imageMedia: true },
+      })
+    }
+  } catch (error) {
+    toBadRequestIfUniqueViolation(error)
+  }
 
   return serializeService(updated)
 }
@@ -182,6 +291,7 @@ export async function updateServiceActiveStatus(id, active) {
   const updated = await prisma.service.update({
     where: { id },
     data: { active: parsed.data.active },
+    include: { imageMedia: true },
   })
 
   return serializeService(updated)

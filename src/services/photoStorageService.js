@@ -2,12 +2,17 @@ import {
   deletePortfolioProject, getPortfolioProjects, INDEXED_DB_IMAGE_PREFIX,
   savePortfolioProject, savePortfolioProjects,
 } from './portfolioService'
+import {
+  createPortfolioProject,
+  updatePortfolioPublishedStatus,
+  uploadPortfolioImage,
+} from './portfolioApiService'
 import { createDemoId } from './demoStorage'
 
 const DATABASE_NAME = 'sami-photo-library'
 const DATABASE_VERSION = 1
 const IMAGE_STORE = 'images'
-const MAX_IMAGE_SIZE = 10 * 1024 * 1024
+const MAX_IMAGE_SIZE = 5 * 1024 * 1024
 const SUPPORTED_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp'])
 
 let databasePromise
@@ -88,7 +93,7 @@ async function validateImage(file) {
     throw new Error('Choose a JPEG, PNG, or WebP image.')
   }
   if (file.size > MAX_IMAGE_SIZE) {
-    throw new Error('Each image must be smaller than 10 MB.')
+    throw new Error('Each image must be smaller than 5 MB.')
   }
   if (!globalThis.createImageBitmap) {
     throw new Error('Image validation is not supported in this browser.')
@@ -113,7 +118,96 @@ function photoRecord(project, imageBlob = null) {
   return {
     ...project,
     featured: typeof project.featured === 'boolean' ? project.featured : ['1', '5'].includes(project.id),
+    portfolioStatus: project.portfolioStatus || (project.portfolioProjectId ? (project.published ? 'published' : 'draft') : 'local'),
     imageBlob,
+  }
+}
+
+function fileNameForPhoto(photo) {
+  const extension = (photo.imageBlob?.type || 'image/jpeg').split('/')[1] || 'jpg'
+  const safeTitle = photo.title.trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'photo'
+  return `${safeTitle}.${extension}`
+}
+
+function portfolioMetadata(photo, data) {
+  return {
+    ...photo,
+    mediaId: data.mediaId ?? photo.mediaId,
+    portfolioImageUrl: data.portfolioImageUrl ?? photo.portfolioImageUrl ?? '',
+    portfolioProjectId: data.portfolioProjectId ?? photo.portfolioProjectId,
+    portfolioStatus: data.portfolioStatus ?? photo.portfolioStatus ?? 'local',
+    portfolioError: data.portfolioError ?? '',
+    published: data.published ?? photo.published,
+    featured: data.featured ?? photo.featured,
+  }
+}
+
+export async function syncPhotoToPortfolio(photo, {
+  publish = true,
+  upload = uploadPortfolioImage,
+  create = createPortfolioProject,
+  updatePublished = updatePortfolioPublishedStatus,
+  getBlob = () => readImage(imageIdFromUrl(photo.imageUrl)),
+  persist = savePortfolioProject,
+} = {}) {
+  if (photo.portfolioProjectId && photo.portfolioStatus === 'published') return photo
+
+  if (photo.portfolioProjectId) {
+    if (!publish) return photo
+    const response = await updatePublished(photo.portfolioProjectId, true)
+    const project = response.project || response
+    return persist(portfolioMetadata(photo, {
+      portfolioStatus: project.published ? 'published' : 'draft',
+      published: project.published,
+      featured: project.featured,
+      portfolioError: '',
+    }))
+  }
+
+  let mediaId = photo.mediaId
+  let portfolioImageUrl = photo.portfolioImageUrl || ''
+  if (!mediaId) {
+    const blob = photo.imageBlob || await getBlob()
+    if (!blob) throw new Error('The saved image is unavailable, so it cannot be published.')
+    const uploadResponse = await upload(new File([blob], fileNameForPhoto(photo), { type: blob.type || 'image/jpeg' }))
+    const media = uploadResponse.media || uploadResponse
+    mediaId = media.mediaId
+    portfolioImageUrl = media.secureUrl || ''
+    photo = persist(portfolioMetadata(photo, {
+      mediaId,
+      portfolioImageUrl,
+      portfolioStatus: 'media-uploaded',
+      portfolioError: '',
+    }))
+  }
+
+  try {
+    const response = await create({
+      title: photo.title,
+      description: photo.description,
+      category: photo.category,
+      mediaId,
+      published: publish,
+      featured: Boolean(photo.featured),
+    })
+    const project = response.project || response
+    return persist(portfolioMetadata(photo, {
+      mediaId,
+      portfolioProjectId: project.id,
+      portfolioImageUrl: project.imageUrl || portfolioImageUrl,
+      portfolioStatus: project.published ? 'published' : 'draft',
+      published: project.published,
+      featured: project.featured,
+      portfolioError: '',
+    }))
+  } catch (error) {
+    persist(portfolioMetadata(photo, {
+      mediaId,
+      portfolioImageUrl,
+      portfolioStatus: 'media-uploaded',
+      portfolioError: error.message || 'Portfolio project creation failed.',
+    }))
+    throw error
   }
 }
 
@@ -136,20 +230,43 @@ export async function addPhotos(photos) {
 
   const imageIds = photos.map(() => createDemoId('image'))
   await writeImages(photos.map(({ file }, index) => ({ id: imageIds[index], blob: file })))
+  let saved
   try {
-    return savePortfolioProjects(photos.map((photo, index) => ({
+    saved = savePortfolioProjects(photos.map((photo, index) => ({
       title: photo.title,
       description: photo.description,
       category: photo.category,
-      published: photo.published,
+      published: false,
       featured: photo.featured,
       imageRef: 'studio',
       imageUrl: `${INDEXED_DB_IMAGE_PREFIX}${imageIds[index]}`,
+      portfolioStatus: 'local',
+      portfolioRequestedPublished: Boolean(photo.published),
+      mimeType: photo.file.type,
     })))
   } catch (error) {
     await removeImages(imageIds)
     throw error
   }
+
+  const synced = []
+  const errors = []
+  for (const [index, project] of saved.entries()) {
+    try {
+      synced.push(await syncPhotoToPortfolio({ ...project, imageBlob: photos[index].file }, {
+        publish: Boolean(photos[index].published),
+      }))
+    } catch (error) {
+      errors.push(`${project.title}: ${error.message || 'Portfolio synchronization failed.'}`)
+      synced.push(getPortfolioProjects().find((item) => item.id === project.id) || project)
+    }
+  }
+  if (errors.length) {
+    const error = new Error(`Saved locally, but portfolio synchronization failed. ${errors.join(' ')}`)
+    error.savedPhotoIds = synced.map((project) => project.id)
+    throw error
+  }
+  return synced
 }
 
 export async function addPhoto(photo) {
@@ -183,6 +300,13 @@ export async function updatePhoto(photo) {
   const oldImageId = imageIdFromUrl(current.imageUrl)
   if (newImageId && oldImageId) await removeImages([oldImageId])
   return saved
+}
+
+export async function publishPhotoToPortfolio(photoId) {
+  const photo = getPortfolioProjects().find((item) => item.id === photoId)
+  if (!photo) throw new Error('This photo could not be found.')
+  const imageBlob = await readImage(imageIdFromUrl(photo.imageUrl))
+  return syncPhotoToPortfolio({ ...photo, imageBlob }, { publish: true })
 }
 
 export async function deletePhoto(photoId) {

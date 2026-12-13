@@ -5,7 +5,7 @@ import { registerLimiter, loginLimiter, verificationResendLimiter, passwordReset
 import { csrfMiddleware } from '../middleware/csrf.js'
 import { validateOrigin } from '../middleware/originValidation.js'
 import { authenticateSession } from '../middleware/auth.js'
-import { registerCustomer, verifyEmailToken, loginCustomer, logout, getSafeUser, forgotPassword, resetPassword } from '../services/authService.js'
+import { registerCustomer, verifyEmailToken, loginCustomer, logout, getSafeUser, forgotPassword, resetPassword, resendVerificationEmail } from '../services/authService.js'
 import { generateSessionCsrfToken, generatePreAuthCsrfToken } from '../services/csrfService.js'
 import { env } from '../config/env.js'
 
@@ -86,7 +86,7 @@ router.post('/resend-verification', validateOrigin, csrfMiddleware, verification
     return res.status(400).json({ error: 'Bad Request', message: 'Invalid input' })
   }
   try {
-    await registerCustomer(parsed.data)
+    await resendVerificationEmail(parsed.data)
   } catch {
     // Log internally in production; do not expose details
   }

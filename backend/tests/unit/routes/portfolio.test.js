@@ -9,6 +9,7 @@ vi.mock('../../../src/services/portfolioService.js', () => ({
   createPortfolioProject: vi.fn(),
   updatePortfolioProject: vi.fn(),
   updatePortfolioPublishedStatus: vi.fn(),
+  bulkUpdatePortfolioPublishedStatus: vi.fn(),
   deletePortfolioProject: vi.fn(),
 }))
 
@@ -58,6 +59,7 @@ import {
   createPortfolioProject,
   updatePortfolioProject,
   updatePortfolioPublishedStatus,
+  bulkUpdatePortfolioPublishedStatus,
   deletePortfolioProject,
 } from '../../../src/services/portfolioService.js'
 import { validateImageFile, uploadImage, deleteImage } from '../../../src/services/cloudinaryService.js'
@@ -355,6 +357,76 @@ describe('Portfolio Routes', () => {
 
       expect(res.status).toBe(400)
       expect(res.body.error).toBe('Bad Request')
+    })
+  })
+
+  describe('PUT /admin/portfolio/bulk-published', () => {
+    it('publishes all eligible projects for admin and returns updated count', async () => {
+      bulkUpdatePortfolioPublishedStatus.mockResolvedValue({ updated: 3, published: true })
+
+      const app = createAppWithUser({ id: 'admin-1', role: 'ADMIN' })
+      const res = await request(app).put('/admin/portfolio/bulk-published').send({ published: true })
+
+      expect(res.status).toBe(200)
+      expect(res.body).toEqual({ ok: true, updated: 3, published: true })
+      expect(bulkUpdatePortfolioPublishedStatus).toHaveBeenCalledWith(true)
+      expect(updatePortfolioProject).not.toHaveBeenCalled()
+    })
+
+    it('unpublishes all published projects for admin and returns updated count', async () => {
+      bulkUpdatePortfolioPublishedStatus.mockResolvedValue({ updated: 2, published: false })
+
+      const app = createAppWithUser({ id: 'admin-1', role: 'ADMIN' })
+      const res = await request(app).put('/admin/portfolio/bulk-published').send({ published: false })
+
+      expect(res.status).toBe(200)
+      expect(res.body).toEqual({ ok: true, updated: 2, published: false })
+      expect(bulkUpdatePortfolioPublishedStatus).toHaveBeenCalledWith(false)
+    })
+
+    it('returns updated 0 for an empty or already-updated portfolio', async () => {
+      bulkUpdatePortfolioPublishedStatus.mockResolvedValue({ updated: 0, published: true })
+
+      const app = createAppWithUser({ id: 'admin-1', role: 'ADMIN' })
+      const res = await request(app).put('/admin/portfolio/bulk-published').send({ published: true })
+
+      expect(res.status).toBe(200)
+      expect(res.body.updated).toBe(0)
+    })
+
+    it('returns 403 for non-admin users', async () => {
+      const app = createAppWithUser({ id: 'user-1', role: 'CUSTOMER' })
+      const res = await request(app).put('/admin/portfolio/bulk-published').send({ published: true })
+
+      expect(res.status).toBe(403)
+      expect(res.body.error).toBe('Forbidden')
+      expect(bulkUpdatePortfolioPublishedStatus).not.toHaveBeenCalled()
+    })
+
+    it('returns 400 for invalid published values', async () => {
+      const app = createAppWithUser({ id: 'admin-1', role: 'ADMIN' })
+
+      const stringRes = await request(app).put('/admin/portfolio/bulk-published').send({ published: 'true' })
+      expect(stringRes.status).toBe(400)
+      expect(stringRes.body.error).toBe('Bad Request')
+
+      const missingRes = await request(app).put('/admin/portfolio/bulk-published').send({})
+      expect(missingRes.status).toBe(400)
+
+      const extraRes = await request(app).put('/admin/portfolio/bulk-published').send({ published: true, extra: 1 })
+      expect(extraRes.status).toBe(400)
+
+      expect(bulkUpdatePortfolioPublishedStatus).not.toHaveBeenCalled()
+    })
+
+    it('returns 500 for database failures', async () => {
+      bulkUpdatePortfolioPublishedStatus.mockRejectedValue(new Error('Database error'))
+
+      const app = createAppWithUser({ id: 'admin-1', role: 'ADMIN' })
+      const res = await request(app).put('/admin/portfolio/bulk-published').send({ published: true })
+
+      expect(res.status).toBe(500)
+      expect(res.body.error).toBe('Internal Server Error')
     })
   })
 

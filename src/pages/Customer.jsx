@@ -8,15 +8,13 @@ import { EMAIL_RE, Field, inputCls } from '../components/ui'
 import useBookings from '../hooks/useBookings'
 import { usePublicServices } from '../hooks/usePublicData'
 import {
-  cancelBooking, createBooking,
-} from '../services/bookingService'
-import {
-  endDemoSession, getCustomer, getDemoSession, getDemoSettings, saveCustomer, saveDemoSettings,
-} from '../services/customerService'
+  getProfile, updateProfile, uploadAvatar, deleteAvatar,
+} from '../services/customerProfileService'
+import { getSettings, updateSettings } from '../services/customerSettingsService'
 import { prepareImageUploadBlob } from '../utils/imageUpload'
-import { deleteCustomerImage, saveCustomerImage } from '../services/customerImageService'
 import { useCustomerAvatar } from '../hooks/useCustomerAvatar'
 import CustomerAvatar from '../components/CustomerAvatar'
+import { useAuth } from '../contexts/AuthContext'
 
 const STATUSES = ['Pending', 'Confirmed', 'Completed', 'Cancelled', 'Rejected']
 const now = new Date()
@@ -125,10 +123,9 @@ function BookingRows({ bookings }) {
 }
 
 export function Dashboard() {
-  const session = getDemoSession()
-  const customer = getCustomer(session.email)
-  const { bookings, loading, error } = useBookings(session.email)
-  const now = new Date()
+  const { user, loading: authLoading } = useAuth()
+  if (authLoading || !user) return <p role="status" className="py-8 text-sm text-muted">Loading your account…</p>
+  const { bookings, loading, error } = useBookings(user.email)
   const upcoming = bookings.filter((booking) => ['Pending', 'Confirmed'].includes(booking.status) && booking.preferredDate && new Date(`${booking.preferredDate}T23:59:59`) >= now)
     .sort((a, b) => a.preferredDate.localeCompare(b.preferredDate))
   const counts = {
@@ -141,7 +138,7 @@ export function Dashboard() {
   return <div>
     <div className="mb-9 flex flex-col justify-between gap-5 sm:flex-row sm:items-end">
       <div><p className="mb-2 text-[10px] uppercase tracking-[.24em] text-gold">Your studio account</p>
-        <h1 className="font-serif text-3xl leading-tight text-char sm:text-4xl">Welcome back, {customer.name}</h1>
+        <h1 className="font-serif text-3xl leading-tight text-char sm:text-4xl">Welcome back, {user.name}</h1>
         <p className="mt-3 max-w-xl text-sm leading-6 text-muted">Manage your photography sessions and booking requests in one place.</p></div>
       <Link to="/dashboard/bookings/new" className="inline-flex min-h-11 w-fit items-center gap-2 bg-char px-5 py-3 text-[11px] uppercase tracking-[.16em] text-ivory transition hover:bg-dark">Book a Session<ArrowRight aria-hidden="true" size={14} /></Link>
     </div>
@@ -179,8 +176,9 @@ export function Dashboard() {
 }
 
 export function Bookings() {
-  const session = getDemoSession()
-  const { bookings, loading, error } = useBookings(session.email)
+  const { user, loading: authLoading } = useAuth()
+  if (authLoading || !user) return <p role="status" className="py-12 text-center text-sm text-muted">Loading your bookings…</p>
+  const { bookings, loading, error } = useBookings(user.email)
   const [query, setQuery] = useState('')
   const [status, setStatus] = useState('All statuses')
   const [sort, setSort] = useState('newest')
@@ -189,7 +187,7 @@ export function Bookings() {
     return matchesQuery && (status === 'All statuses' || booking.status === status)
   }).sort((a, b) => sort === 'oldest'
     ? new Date(a.preferredDate || a.submittedAt) - new Date(b.preferredDate || b.submittedAt)
-    : new Date(b.preferredDate || b.submittedAt) - new Date(a.preferredDate || a.submittedAt)), [bookings, query, status, sort])
+    : new Date(b.preferredDate || b.submittedAt) - new Date(a.preferredDate || b.submittedAt)), [bookings, query, status, sort])
 
   return <div>
     <PageHeading eyebrow="Your account" title="My Bookings">Review your requests, session details and booking status.</PageHeading>
@@ -209,15 +207,16 @@ export function Bookings() {
 
 export function BookingDetails() {
   const { bookingId } = useParams()
-  const session = getDemoSession()
-  const { bookings, loading, error } = useBookings(session.email)
+  const { user, loading: authLoading } = useAuth()
+  if (authLoading || !user) return <p role="status" className="py-12 text-sm text-muted">Loading booking details…</p>
+  const { bookings, loading, error, cancelBooking: apiCancelBooking } = useBookings(user.email)
   const booking = bookings.find((item) => item.id === bookingId) || null
   const [actionError, setActionError] = useState('')
 
-  function cancel() {
-    if (!window.confirm('Cancel this pending request? This demo action cannot be undone.')) return
+  async function cancel() {
+    if (!window.confirm('Cancel this pending request? This action cannot be undone.')) return
     try {
-      cancelBooking(booking.id, session.email)
+      await apiCancelBooking(booking.id)
       setActionError('')
     } catch (cancelError) {
       setActionError(cancelError.message || 'The request could not be cancelled.')
@@ -257,10 +256,11 @@ function Detail({ label, value, icon }) {
 }
 
 export function BookSession() {
-  const session = getDemoSession()
-  const customer = getCustomer(session.email)
+  const { user, loading: authLoading } = useAuth()
+  if (authLoading || !user) return <p role="status" className="py-8 text-sm text-muted">Loading your account…</p>
   const { services, error: servicesError } = usePublicServices()
-  const [form, setForm] = useState({ name: customer.name, email: customer.email, phone: customer.phone || '', service: '', date: '', time: '', location: '', message: '' })
+  const { createBooking: apiCreateBooking } = useBookings(user.email)
+  const [form, setForm] = useState({ name: user.name || '', email: user.email, phone: '', service: '', date: '', time: '', location: '', message: '' })
   const [errors, setErrors] = useState({})
   const [status, setStatus] = useState('idle')
   const [submittedBooking, setSubmittedBooking] = useState(null)
@@ -280,16 +280,14 @@ export function BookSession() {
     if (Object.keys(nextErrors).length) return
     setStatus('loading')
     try {
-      await new Promise((resolve) => window.setTimeout(resolve, 350))
-      const created = createBooking({
-        service: form.service,
-        contactEmail: form.email.trim(),
-        contactPhone: form.phone.trim(),
+      const created = await apiCreateBooking({
+        serviceName: form.service,
         preferredDate: form.date,
-        preferredTime: form.time,
-        location: form.location.trim(),
-        message: form.message.trim(),
-        customerName: form.name.trim(),
+        preferredTime: form.time || undefined,
+        eventAddress: form.location.trim(),
+        eventLocation: '',
+        guestCount: undefined,
+        specialRequests: form.message.trim(),
       })
       setSubmittedBooking(created)
       setStatus('done')
@@ -301,7 +299,6 @@ export function BookSession() {
 
   return <div className="max-w-3xl">
     <PageHeading eyebrow="New inquiry" title="Book a Session">Share your plans and preferred date. The studio will contact you to discuss availability and next steps.</PageHeading>
-    <Feedback>Frontend demonstration only: this request is saved in this browser and is not sent to the studio. No prices or automatic confirmation are provided.</Feedback>
     {servicesError && <div className="mt-4"><Feedback error>{servicesError}</Feedback></div>}
     {status === 'done' && submittedBooking && <div className="mt-4"><div className="border border-emerald-900/25 bg-ivory p-5"><div className="flex items-center gap-2 text-sm font-medium text-emerald-900"><Check size={16} />Your request has been saved.</div><p className="mt-2 text-sm text-muted">Reference: <strong className="text-char">{submittedBooking.reference}</strong> · Status: <strong className="text-char">Pending</strong></p><Link to={`/dashboard/bookings/${submittedBooking.id}`} className="mt-3 inline-flex min-h-10 items-center gap-2 text-xs uppercase tracking-wider hover:text-gold">View request details<ArrowRight size={14} /></Link></div></div>}
     {errors.form && <div className="mt-4"><Feedback error>{errors.form}</Feedback></div>}
@@ -323,20 +320,23 @@ export function BookSession() {
 
 export function Profile() {
   const location = useLocation()
-  const session = getDemoSession()
-  const savedCustomer = getCustomer(session.email)
-  const [form, setForm] = useState(savedCustomer)
+  const { user, loading: authLoading } = useAuth()
+  if (authLoading || !user) return <p role="status" className="py-8 text-sm text-muted">Loading your profile…</p>
+  const [form, setForm] = useState({ name: '', email: '', phone: '', image: '' })
   const [selectedImage, setSelectedImage] = useState(null)
-  const [removeStoredImage, setRemoveStoredImage] = useState(false)
   const [editing, setEditing] = useState(() => location.state?.editProfile === true)
   const [errors, setErrors] = useState({})
   const [feedback, setFeedback] = useState('')
   const [imageLoading, setImageLoading] = useState(false)
-  const avatar = useCustomerAvatar(session.email)
+  const [removeError, setRemoveError] = useState('')
+  const avatar = useCustomerAvatar(user.email)
   const [imagePreview, setImagePreview] = useState('')
+  const [profileLoaded, setProfileLoaded] = useState(false)
+
   useEffect(() => {
     if (location.state?.editProfile) setEditing(true)
   }, [location.state])
+
   useEffect(() => {
     if (!selectedImage) {
       setImagePreview('')
@@ -346,13 +346,39 @@ export function Profile() {
     setImagePreview(url)
     return () => URL.revokeObjectURL(url)
   }, [selectedImage])
+
   const shownImage = selectedImage
     ? imagePreview
-    : form.image || (removeStoredImage ? '' : avatar.src)
+    : form.image || avatar.src || ''
+
   const set = (key) => (event) => setForm((current) => ({ ...current, [key]: event.target.value }))
+
+  async function loadProfile() {
+    try {
+      setProfileLoaded(false)
+      const response = await getProfile()
+      const profile = response.profile
+      setForm({
+        name: profile.name || '',
+        email: user.email,
+        phone: profile.phone || '',
+        image: '',
+      })
+    } catch {
+      setForm({
+        name: '', email: user.email, phone: '', image: '',
+      })
+    } finally {
+      setProfileLoaded(true)
+    }
+  }
+
+  useEffect(() => {
+    loadProfile()
+  }, [user.email])
+
   function setProfileImageUrl(event) {
     setSelectedImage(null)
-    setRemoveStoredImage(false)
     setForm((current) => ({ ...current, image: event.target.value }))
     setErrors((current) => ({ ...current, image: '' }))
   }
@@ -366,13 +392,26 @@ export function Profile() {
     try {
       const image = await prepareImageUploadBlob(file, 512)
       setSelectedImage(image)
-      setRemoveStoredImage(false)
       setForm((current) => ({ ...current, image: '' }))
       setFeedback('')
     } catch (imageError) {
       setErrors((current) => ({ ...current, image: imageError.message || 'The selected image could not be processed.' }))
     } finally {
       setImageLoading(false)
+    }
+  }
+
+  async function handleRemoveAvatar() {
+    if (!window.confirm('Remove your profile photo?')) return
+    setRemoveError('')
+    try {
+      await deleteAvatar()
+      setSelectedImage(null)
+      setForm((current) => ({ ...current, image: '' }))
+      setErrors((current) => ({ ...current, image: '' }))
+      setFeedback('Profile photo removed.')
+    } catch (removeError) {
+      setRemoveError(removeError.message || 'Unable to remove your profile photo.')
     }
   }
 
@@ -396,51 +435,41 @@ export function Profile() {
     setErrors(nextErrors)
     setFeedback('')
     if (Object.keys(nextErrors).length) return
-    let newImageId = ''
+
     try {
-      const currentCustomer = getCustomer(session.email)
-      if (selectedImage) newImageId = await saveCustomerImage(selectedImage)
-      const imageId = selectedImage
-        ? newImageId
-        : removeStoredImage || form.image.trim()
-          ? ''
-          : currentCustomer.imageId
-      saveCustomer(session.email, {
+      const response = await updateProfile({
         name: form.name.trim(),
-        email: form.email.trim(),
         phone: form.phone.trim(),
-        image: form.image.trim(),
-        imageId,
       })
-      if (currentCustomer.imageId && currentCustomer.imageId !== imageId) {
+      const profile = response.profile
+      if (selectedImage) {
         try {
-          await deleteCustomerImage(currentCustomer.imageId)
-        } catch (cleanupError) {
-          console.error('Profile saved, but the previous profile image could not be removed.', cleanupError)
+          const result = await uploadAvatar(selectedImage)
+          if (result.avatar) {
+            setFeedback('Your profile changes have been saved. Your new avatar is visible across your account.')
+          } else {
+            setFeedback('Your profile changes have been saved.')
+          }
+        } catch (avatarError) {
+          setFeedback('Your profile changes have been saved, but the avatar upload failed.')
         }
+      } else if (form.image.trim()) {
+        setFeedback('Your profile changes have been saved.')
+      } else {
+        setFeedback('Your profile changes have been saved.')
       }
-      setSelectedImage(null)
-      setRemoveStoredImage(false)
-      setForm(getCustomer(session.email))
+      setForm({ ...form, ...profile })
       setEditing(false)
-      setFeedback('Your profile changes have been saved in this browser. The updated avatar is visible across your account.')
     } catch (saveError) {
-      if (newImageId) {
-        try {
-          await deleteCustomerImage(newImageId)
-        } catch (cleanupError) {
-          console.error('Unable to remove an unsaved profile image.', cleanupError)
-        }
-      }
       setErrors({ form: saveError.message || 'Your profile could not be saved.' })
     }
   }
 
   function cancelEdit() {
-    setForm(getCustomer(session.email))
+    loadProfile()
     setSelectedImage(null)
-    setRemoveStoredImage(false)
     setErrors({})
+    setRemoveError('')
     setFeedback('')
     setEditing(false)
   }
@@ -449,11 +478,11 @@ export function Profile() {
     <PageHeading eyebrow="Your account" title="My Profile">Keep your contact details up to date so the studio can follow up on your requests.</PageHeading>
     <div className="mb-6 flex items-center gap-4 border-b border-beige pb-6">
       <button type="button" onClick={() => { setEditing(true); setFeedback('') }} aria-label="Edit your profile and profile photo" className="cursor-pointer rounded-full transition hover:opacity-80 focus-visible:outline focus-visible:outline-2 focus-visible:outline-gold focus-visible:outline-offset-2">
-        <CustomerAvatar email={session.email} name={form.name} imageSrc={shownImage || ''} className="h-16 w-16 bg-cream text-2xl text-char" />
+        <CustomerAvatar email={user.email} name={form.name} imageSrc={shownImage || ''} className="h-16 w-16 bg-cream text-2xl text-char" />
       </button>
       <div><p className="font-serif text-xl text-char">{form.name}</p><p className="text-sm text-muted">{form.email}</p></div>
     </div>
-    {avatar.error && <div className="mb-5"><Feedback error>{avatar.error}</Feedback></div>}
+    {!profileLoaded && <p role="status" className="py-8 text-sm text-muted">Loading your profile…</p>}
     {feedback && <div className="mb-5"><Feedback>{feedback}</Feedback></div>}
     {errors.form && <div className="mb-5"><Feedback error>{errors.form}</Feedback></div>}
     {!editing ? <div className="space-y-4">
@@ -468,22 +497,18 @@ export function Profile() {
       <div>
         <p className="mb-1 text-xs uppercase tracking-widest">Profile photo (optional)</p>
         <div className="flex flex-wrap items-center gap-4">
-          <CustomerAvatar email={session.email} name={form.name} imageSrc={shownImage || ''} className="h-16 w-16 bg-cream text-2xl text-char" />
+          <CustomerAvatar email={user.email} name={form.name} imageSrc={shownImage || ''} className="h-16 w-16 bg-cream text-2xl text-char" />
           <div className="flex flex-wrap gap-2">
             <label htmlFor="profile-image" className="inline-flex min-h-11 cursor-pointer items-center gap-2 border border-beige px-4 text-xs uppercase tracking-wider transition hover:border-gold">
               <FileUp aria-hidden="true" size={15} />{imageLoading ? 'Preparing photo…' : 'Choose photo'}
             </label>
             <input id="profile-image" type="file" accept="image/jpeg,image/png,image/webp" onChange={selectProfileImage} disabled={imageLoading} className="sr-only" aria-describedby="profile-image-help" />
-            {shownImage && <button type="button" onClick={() => {
-              setSelectedImage(null)
-              setRemoveStoredImage(true)
-              setForm((current) => ({ ...current, image: '', imageId: '' }))
-              setErrors((current) => ({ ...current, image: '' }))
-            }} className="inline-flex min-h-11 items-center gap-2 border border-beige px-4 text-xs uppercase tracking-wider transition hover:border-char"><Trash2 aria-hidden="true" size={14} />Remove</button>}
+            {shownImage && <button type="button" onClick={handleRemoveAvatar} className="inline-flex min-h-11 items-center gap-2 border border-beige px-4 text-xs uppercase tracking-wider transition hover:border-char"><Trash2 aria-hidden="true" size={14} />Remove</button>}
           </div>
         </div>
-        <p id="profile-image-help" className="mt-2 text-xs text-muted">JPEG, PNG, or WebP · up to 10 MB. Your resized photo is saved in browser-local image storage and is not shared across devices.</p>
+        <p id="profile-image-help" className="mt-2 text-xs text-muted">JPEG, PNG, or WebP · up to 10 MB. Your photo is uploaded to the studio server.</p>
         {errors.image && <p role="alert" className="mt-1 text-xs text-red-700">{errors.image}</p>}
+        {removeError && <p role="alert" className="mt-1 text-xs text-red-700">{removeError}</p>}
       </div>
       <Field id="profile-image-url" label="Or use a profile image URL (optional)" error={errors.image}>
         <input id="profile-image-url" type="url" className={inputCls} value={form.image?.startsWith('http') ? form.image : ''} onChange={setProfileImageUrl} placeholder="https://example.com/portrait.jpg" aria-invalid={!!errors.image} />
@@ -494,18 +519,35 @@ export function Profile() {
 }
 
 export function Settings() {
-  const session = getDemoSession()
-  const customer = getCustomer(session.email)
-  const [settings, setSettings] = useState(() => getDemoSettings(session.email))
+  const { user, logout, loading: authLoading } = useAuth()
+  if (authLoading || !user) return <p role="status" className="py-8 text-sm text-muted">Loading your account…</p>
+  const [settings, setSettings] = useState({ emailNotifications: true, smsNotifications: false })
+  const [settingsLoaded, setSettingsLoaded] = useState(false)
   const [feedback, setFeedback] = useState('')
   const [error, setError] = useState('')
 
-  function update(key, value) {
+  async function loadSettings() {
+    try {
+      setSettingsLoaded(false)
+      const response = await getSettings()
+      setSettings(response.settings)
+    } catch {
+      setSettings({ emailNotifications: true, smsNotifications: false })
+    } finally {
+      setSettingsLoaded(true)
+    }
+  }
+
+  useEffect(() => {
+    loadSettings()
+  }, [user.email])
+
+  async function update(key, value) {
     const next = { ...settings, [key]: value }
     setSettings(next)
     try {
-      saveDemoSettings(session.email, next)
-      setFeedback('Preferences saved in this browser.')
+      await updateSettings(next)
+      setFeedback('Preferences saved.')
       setError('')
     } catch (saveError) {
       setError(saveError.message || 'Your preferences could not be saved.')
@@ -516,7 +558,7 @@ export function Settings() {
   function signOut() {
     if (!window.confirm('Sign out of your customer session?')) return
     try {
-      endDemoSession()
+      logout()
       window.location.assign('/')
     } catch (signOutError) {
       setError(signOutError.message || 'Unable to sign out.')
@@ -524,22 +566,23 @@ export function Settings() {
   }
 
   return <div className="max-w-2xl">
-    <PageHeading eyebrow="Your account" title="Settings">Manage local notification preferences and view your demo account information.</PageHeading>
+    <PageHeading eyebrow="Your account" title="Settings">Manage notification preferences and view your account information.</PageHeading>
+    {!settingsLoaded && <p role="status" className="py-8 text-sm text-muted">Loading your settings…</p>}
     {feedback && <div className="mb-5"><Feedback>{feedback}</Feedback></div>}
     {error && <div className="mb-5"><Feedback error>{error}</Feedback></div>}
     <section>
       <h2 className="mb-3 font-serif text-xl text-char">Notification preferences</h2>
-      <p className="mb-4 text-sm text-muted">These choices are saved in this browser only. They do not send notifications.</p>
+      <p className="mb-4 text-sm text-muted">Your choices are saved on the server and associated with your account.</p>
       <label className="flex min-h-14 items-center justify-between gap-4 border-y border-beige py-3"><span className="text-sm">Email notifications</span><input type="checkbox" checked={!!settings.emailNotifications} onChange={(event) => update('emailNotifications', event.target.checked)} className="h-4 w-4 accent-[#C6A16A]" /></label>
       <label className="flex min-h-14 items-center justify-between gap-4 border-b border-beige py-3"><span className="text-sm">SMS notifications</span><input type="checkbox" checked={!!settings.smsNotifications} onChange={(event) => update('smsNotifications', event.target.checked)} className="h-4 w-4 accent-[#C6A16A]" /></label>
     </section>
     <section className="mt-10">
       <h2 className="mb-3 font-serif text-xl text-char">Account information</h2>
-      <div className="border-y border-beige"><Detail label="Customer name" value={customer.name} icon={<ImagePlus size={16} />} /><Detail label="Sign-in email" value={session.email} icon={<Mail size={16} />} /></div>
-      <p className="mt-3 text-xs leading-5 text-muted">This frontend-only local account is not secure production authentication and is not shared across browsers or devices. Password changes are not available here.</p>
+      <div className="border-y border-beige"><Detail label="Customer name" value={user.name || 'Not provided'} icon={<ImagePlus size={16} />} /><Detail label="Sign-in email" value={user.email} icon={<Mail size={16} />} /></div>
+      <p className="mt-3 text-xs leading-5 text-muted">Your account is managed by the server. Password changes are not available here.</p>
     </section>
     <section className="mt-10 border-t border-beige pt-6">
-      <h2 className="font-serif text-xl text-char">Sign out</h2><p className="mt-2 text-sm text-muted">End your current session on this browser. Your saved profile remains available to sign in again.</p>
+      <h2 className="font-serif text-xl text-char">Sign out</h2><p className="mt-2 text-sm text-muted">End your current session on this browser.</p>
       <button type="button" onClick={signOut} className="mt-4 min-h-11 border border-char px-5 text-xs uppercase tracking-wider text-char transition hover:bg-char hover:text-ivory">Sign out</button>
     </section>
   </div>

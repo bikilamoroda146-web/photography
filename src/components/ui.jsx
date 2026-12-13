@@ -4,10 +4,18 @@ import { G, LOCAL_IMAGES } from '../data/data'
 export const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/
 export const inputCls = 'w-full border border-beige bg-ivory px-3 py-3 text-sm focus:border-gold'
 export const Ph = ({ k, label, img, priority = false, position }) => {
-  const [brokenSrc, setBrokenSrc] = useState('')
-  const src = img || LOCAL_IMAGES[k]
+  const [src, setSrc] = useState(img || LOCAL_IMAGES[k] || '')
+  const [triedLocal, setTriedLocal] = useState(false)
+  const handleError = () => {
+    if (!triedLocal && LOCAL_IMAGES[k]) {
+      setTriedLocal(true)
+      setSrc(LOCAL_IMAGES[k])
+    } else {
+      setSrc('')
+    }
+  }
   return <div role="img" aria-label={label} className="ph relative h-full w-full overflow-hidden" style={{ background: G[k] || G.studio }}>
-    {src && brokenSrc !== src && <img src={src} alt="" loading={priority ? 'eager' : 'lazy'} fetchPriority={priority ? 'high' : 'auto'} decoding="async" className="absolute inset-0 h-full w-full object-cover" style={position ? { objectPosition: position } : undefined} onError={() => setBrokenSrc(src)} />}
+    {src && <img src={src} alt="" loading={priority ? 'eager' : 'lazy'} fetchpriority={priority ? 'high' : 'auto'} decoding="async" className="absolute inset-0 h-full w-full object-cover" style={position ? { objectPosition: position } : undefined} onError={handleError} />}
   </div>
 }
 export const Button = ({ to, solid = true, children }) => (

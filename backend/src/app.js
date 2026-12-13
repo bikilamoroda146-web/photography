@@ -11,6 +11,7 @@ import customerRouter from './routes/customer.js'
 import bookingRouter from './routes/booking.js'
 import serviceRouter from './routes/service.js'
 import portfolioRouter from './routes/portfolio.js'
+import adminCustomersRouter from './routes/adminCustomers.js'
 import { errorHandler } from './middleware/errorHandler.js'
 
 export function createApp(testRoutes = null) {
@@ -28,6 +29,7 @@ export function createApp(testRoutes = null) {
   app.use('/api', bookingRouter)
   app.use('/api', serviceRouter)
   app.use('/api', portfolioRouter)
+  app.use('/api', adminCustomersRouter)
 
   if (testRoutes) {
     app.use('/api/test', testRoutes)

@@ -114,6 +114,15 @@ export function savePortfolioProjects(updates) {
       featured: typeof project.featured === 'boolean'
         ? project.featured
         : Boolean(current?.featured ?? ['1', '5'].includes(id)),
+      mediaId: typeof project.mediaId === 'string' ? project.mediaId : current?.mediaId,
+      portfolioImageUrl: typeof project.portfolioImageUrl === 'string' ? project.portfolioImageUrl : current?.portfolioImageUrl,
+      portfolioProjectId: typeof project.portfolioProjectId === 'string' ? project.portfolioProjectId : current?.portfolioProjectId,
+      portfolioStatus: typeof project.portfolioStatus === 'string' ? project.portfolioStatus : current?.portfolioStatus,
+      portfolioError: typeof project.portfolioError === 'string' ? project.portfolioError : current?.portfolioError,
+      portfolioRequestedPublished: typeof project.portfolioRequestedPublished === 'boolean'
+        ? project.portfolioRequestedPublished
+        : current?.portfolioRequestedPublished,
+      mimeType: typeof project.mimeType === 'string' ? project.mimeType : current?.mimeType,
     }
   })
   const updatedById = new Map(normalized.map((project) => [project.id, project]))

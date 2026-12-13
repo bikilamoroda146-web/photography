@@ -5,14 +5,15 @@ import {
   Eye, FileUp, Image, Mail, Plus, Search, SlidersHorizontal, Trash2, Users,
 } from 'lucide-react'
 import { Ph } from '../../components/ui'
-import { bookingEvents, getAllBookings, updateBookingDetails, updateBookingStatus } from '../../services/bookingService'
-import { getStoredCustomers } from '../../services/customerService'
+import { useAdminBookings } from '../../hooks/useAdminBookings'
+import { useAdminServices } from '../../hooks/useAdminServices'
+import { useAdminPortfolio } from '../../hooks/useAdminPortfolio'
+import { useAdminCustomers } from '../../hooks/useAdminCustomers'
 import { DEMO_DATA_CHANGED } from '../../services/demoStorage'
-import { getServices, saveService, deleteService } from '../../services/serviceService'
-import { getPortfolioProjects, savePortfolioProject, deletePortfolioProject, PORTFOLIO_CATEGORIES } from '../../services/portfolioService'
+import { PORTFOLIO_CATEGORIES } from '../../services/portfolioService'
 import { getInquiries, updateInquiryStatus, INQUIRY_STATUSES } from '../../services/inquiryService'
 import { getAdminSettings, saveAdminSettings } from '../../services/adminSettingsService'
-import { isUploadedImage, prepareImageUpload } from '../../utils/imageUpload'
+import { isUploadedImage } from '../../utils/imageUpload'
 import { usePhotoLibrary } from '../../hooks/usePhotoLibrary'
 
 const STATUSES = ['Pending', 'Confirmed', 'Completed', 'Cancelled', 'Rejected']
@@ -70,32 +71,6 @@ function Badge({ status }) {
   </span>
 }
 
-function useAdminBookings() {
-  const [bookings, setBookings] = useState([])
-  const [error, setError] = useState('')
-  const [loading, setLoading] = useState(true)
-  useEffect(() => {
-    function refresh() {
-      try {
-        setBookings(getAllBookings())
-        setError('')
-      } catch (loadError) {
-        setError(loadError.message || 'Bookings could not be loaded.')
-      } finally {
-        setLoading(false)
-      }
-    }
-    refresh()
-    window.addEventListener(bookingEvents.changed, refresh)
-    window.addEventListener('storage', refresh)
-    return () => {
-      window.removeEventListener(bookingEvents.changed, refresh)
-      window.removeEventListener('storage', refresh)
-    }
-  }, [])
-  return { bookings, error, loading }
-}
-
 function useAdminCollection(loader) {
   const [records, setRecords] = useState([])
   const [error, setError] = useState('')
@@ -122,8 +97,6 @@ function useAdminCollection(loader) {
   return { records, error, loading }
 }
 
-const loadServices = () => getServices()
-const loadPortfolio = () => getPortfolioProjects()
 const loadInquiries = () => getInquiries()
 
 function customerForBooking(booking, storedCustomers = []) {
@@ -135,30 +108,6 @@ function customerForBooking(booking, storedCustomers = []) {
     phone: booking.contactPhone || customer?.phone || '',
     accountEmail: booking.customerEmail || customer?.accountEmail || customer?.email || email,
   }
-}
-
-function loadCustomerRows(bookings) {
-  const stored = getStoredCustomers()
-  const customers = new Map()
-  for (const customer of stored) customers.set((customer.accountEmail || customer.email).toLowerCase(), customer)
-  for (const booking of bookings) {
-    const accountEmail = (booking.customerEmail || booking.contactEmail || '').toLowerCase()
-    if (!accountEmail) continue
-    const saved = customers.get(accountEmail)
-    const details = customerForBooking(booking, stored)
-    customers.set(accountEmail, {
-      name: saved?.name || details.name,
-      email: booking.contactEmail || saved?.email || accountEmail,
-      accountEmail,
-      phone: saved?.phone || details.phone,
-    })
-  }
-  return [...customers.values()].map((customer) => {
-    const accountEmail = customer.accountEmail || customer.email
-    const matches = bookings.filter((booking) => (booking.customerEmail || booking.contactEmail || '').toLowerCase() === accountEmail.toLowerCase())
-    const mostRecent = matches.map((booking) => booking.submittedAt).filter(Boolean).sort().at(-1) || ''
-    return { ...customer, accountEmail, count: matches.length, mostRecent, bookings: matches }
-  }).sort((a, b) => a.name.localeCompare(b.name))
 }
 
 function DataTable({ children, className = '' }) {
@@ -176,19 +125,13 @@ function TableCell({ children, className = '' }) {
 export function AdminOverview() {
   const { bookings, error: bookingError, loading } = useAdminBookings()
   const { records: inquiries, error: inquiryError } = useAdminCollection(loadInquiries)
-  const { records: services, error: serviceError, loading: servicesLoading } = useAdminCollection(loadServices)
+  const { services, error: serviceError, loading: servicesLoading } = useAdminServices()
   const { photos, error: photoError, loading: photosLoading } = usePhotoLibrary()
+  const { total: customerCount, error: customerError, loading: customersLoading } = useAdminCustomers({ limit: 1 })
   const total = bookings.length
   const pending = bookings.filter((booking) => booking.status === 'Pending').length
   const confirmed = bookings.filter((booking) => booking.status === 'Confirmed').length
   const completed = bookings.filter((booking) => booking.status === 'Completed').length
-  let customerCount = 0
-  let customerError = ''
-  try {
-    customerCount = loadCustomerRows(bookings).length
-  } catch (loadError) {
-    customerError = loadError.message || 'Customer records could not be loaded.'
-  }
   const recent = bookings.slice().sort((a, b) => new Date(b.submittedAt) - new Date(a.submittedAt)).slice(0, 5)
   const upcoming = bookings.filter((booking) => booking.status === 'Confirmed' && booking.preferredDate && booking.preferredDate >= new Date().toISOString().slice(0, 10))
     .sort((a, b) => a.preferredDate.localeCompare(b.preferredDate)).slice(0, 5)
@@ -217,7 +160,7 @@ export function AdminOverview() {
         ['Booking requests', total, loading],
         ['Pending requests', pending, loading],
         ['Confirmed sessions', confirmed, loading],
-        ['Customers', customerCount, loading],
+        ['Customers', customerCount, customersLoading],
         ['Photo library', photos.length, photosLoading],
         ['Products & services', services.length, servicesLoading],
       ].map(([label, count, isLoading]) =>
@@ -327,7 +270,7 @@ export function AdminBookings() {
   const clearFilters = () => { setQuery(''); setStatus('All statuses'); setService('All services'); setFromDate(''); setToDate(''); setSort('earliest') }
 
   return <div>
-    <Heading title="Bookings">Search, review and manage customer requests. Changes are shared with the customer demo view in this browser.</Heading>
+    <Heading title="Bookings">Search, review and manage customer requests.</Heading>
     {error && <Feedback error>{error}</Feedback>}
     <div className="mb-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-[minmax(190px,1.5fr)_repeat(5,minmax(120px,1fr))_auto]">
       <label className="relative block"><span className="sr-only">Search name, email or booking reference</span><Search aria-hidden="true" size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input value={query} onChange={(event) => setQuery(event.target.value)} className={`${fieldClass} pl-9`} placeholder="Name, email or reference" /></label>
@@ -350,13 +293,13 @@ export function AdminBookings() {
         </DataTable>
         <ul className="divide-y divide-beige border-y border-beige md:hidden">{filtered.map((booking) => <BookingCard key={booking.id} booking={booking} />)}</ul>
       </> : bookings.length ? <EmptyState title="No matching bookings" description="Adjust your search or filters to find another booking." action={<button type="button" onClick={clearFilters} className="mt-4 text-xs uppercase tracking-wider underline underline-offset-4">Clear filters</button>} />
-        : <EmptyState title="No booking requests yet" description="Customer booking requests will appear here once created in the shared demo store." />}
+        : <EmptyState title="No booking requests yet" description="Customer booking requests will appear here once submitted." />}
   </div>
 }
 
 export function AdminBookingDetails() {
   const { bookingId } = useParams()
-  const { bookings, error, loading } = useAdminBookings()
+  const { bookings, error, loading, updateStatus, updateDetails } = useAdminBookings()
   const [feedback, setFeedback] = useState('')
   const [actionError, setActionError] = useState('')
   const [details, setDetails] = useState({ preferredDate: '', preferredTime: '', location: '', notes: '' })
@@ -378,11 +321,11 @@ export function AdminBookingDetails() {
     ? [['Confirmed', 'Confirm request'], ['Rejected', 'Reject request'], ['Cancelled', 'Cancel request']]
     : booking?.status === 'Confirmed' ? [['Completed', 'Mark completed'], ['Cancelled', 'Cancel booking']] : []
 
-  function update(status, label) {
-    if (!window.confirm(`${label}? This simulated action will update the booking status.`)) return
+  async function update(status, label) {
+    if (!window.confirm(`${label}? This will update the booking status.`)) return
     try {
-      updateBookingStatus(booking.id, status)
-      setFeedback(`${booking.reference} updated to ${status}. This change is saved in the browser demo store.`)
+      await updateStatus(booking.id, status)
+      setFeedback(`${booking.reference} updated to ${status}.`)
       setActionError('')
     } catch (error) {
       setActionError(error.message || 'The booking status could not be updated.')
@@ -390,10 +333,10 @@ export function AdminBookingDetails() {
     }
   }
 
-  function saveDetails(event) {
+  async function saveDetails(event) {
     event.preventDefault()
     try {
-      updateBookingDetails(booking.id, details)
+      await updateDetails(booking.id, details)
       setFeedback(`${booking.reference} details saved and visible to the customer.`)
       setActionError('')
     } catch (saveError) {
@@ -452,48 +395,60 @@ export function AdminBookingDetails() {
 }
 
 export function AdminCustomers() {
-  const { bookings, error: bookingError, loading } = useAdminBookings()
   const [query, setQuery] = useState('')
   const [sort, setSort] = useState('name')
+  const [page, setPage] = useState(1)
   const [selected, setSelected] = useState('')
-  let customers = []
-  let customerError = ''
-  try {
-    customers = loadCustomerRows(bookings)
-  } catch (error) {
-    customerError = error.message || 'Customer records could not be loaded.'
+  const limit = 25
+  const { customers, total, error, loading } = useAdminCustomers({ search: query, sort, page, limit })
+  const totalPages = Math.max(1, Math.ceil(total / limit))
+  const displayName = (customer) => customer.name || customer.email
+  const current = customers.find((customer) => customer.id === selected)
+
+  function handleSearch(event) {
+    setQuery(event.target.value)
+    setPage(1)
+    setSelected('')
   }
-  const filtered = customers.filter((customer) => `${customer.name} ${customer.email} ${customer.phone}`.toLowerCase().includes(query.trim().toLowerCase()))
-    .sort((a, b) => sort === 'recent' ? b.mostRecent.localeCompare(a.mostRecent) : sort === 'bookings' ? b.count - a.count : a.name.localeCompare(b.name))
-  const current = customers.find((customer) => customer.accountEmail === selected)
+
+  function handleSort(event) {
+    setSort(event.target.value)
+    setPage(1)
+    setSelected('')
+  }
 
   return <div>
-    <Heading title="Customers">Customer records are derived from the shared demo profiles and booking history.</Heading>
-    {(bookingError || customerError) && <Feedback error>{bookingError || customerError}</Feedback>}
+    <Heading title="Customers">Customer accounts and booking history from registered customers.</Heading>
+    {error && <Feedback error>{error}</Feedback>}
     <div className="mb-5 grid gap-3 sm:grid-cols-[minmax(220px,1fr)_200px]">
-      <label className="relative block"><span className="sr-only">Search customers</span><Search aria-hidden="true" size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input className={`${fieldClass} pl-9`} value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search name, email or phone" /></label>
-      <label><span className="sr-only">Sort customer list</span><select className={fieldClass} value={sort} onChange={(event) => setSort(event.target.value)}><option value="name">Sort: customer name</option><option value="recent">Sort: recent booking</option><option value="bookings">Sort: booking count</option></select></label>
+      <label className="relative block"><span className="sr-only">Search customers</span><Search aria-hidden="true" size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-muted" /><input className={`${fieldClass} pl-9`} value={query} onChange={handleSearch} placeholder="Search name, email or phone" /></label>
+      <label><span className="sr-only">Sort customer list</span><select className={fieldClass} value={sort} onChange={handleSort}><option value="name">Sort: customer name</option><option value="recent">Sort: recent booking</option><option value="bookings">Sort: booking count</option></select></label>
     </div>
-    {current && <section className="mb-6 border border-gold/50 bg-cream/60 p-4 sm:p-5" aria-label={`Details for ${current.name}`}>
-      <div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-[10px] uppercase tracking-wider text-gold">Customer details</p><h2 className="mt-1 font-serif text-2xl">{current.name}</h2></div><button type="button" onClick={() => setSelected('')} className={buttonClass}>Close details</button></div>
-      <div className="mt-4 grid gap-3 text-sm sm:grid-cols-3"><p><span className="block text-[10px] uppercase text-muted">Email</span>{current.email || 'Not provided'}</p><p><span className="block text-[10px] uppercase text-muted">Phone</span>{current.phone || 'Not provided'}</p><p><span className="block text-[10px] uppercase text-muted">Booking count</span>{current.count}</p></div>
-      <h3 className="mt-5 font-serif text-lg">Booking history</h3>
-      {current.bookings.length ? <ul className="mt-2 divide-y divide-beige border-y border-beige">{current.bookings.slice().sort((a, b) => b.submittedAt.localeCompare(a.submittedAt)).map((booking) =>
-        <li key={booking.id} className="flex flex-wrap items-center justify-between gap-3 py-3"><div><p className="text-sm">{booking.reference} · {booking.service}</p><p className="mt-1 text-xs text-muted">{dateLabel(booking.preferredDate)} · submitted {dateLabel(booking.submittedAt)}</p></div><Link to={`/admin/bookings/${booking.id}`} className="text-xs uppercase tracking-wider hover:text-gold">View booking</Link></li>)}</ul>
+    {current && <section className="mb-6 border border-gold/50 bg-cream/60 p-4 sm:p-5" aria-label={`Details for ${displayName(current)}`}>
+      <div className="flex flex-wrap items-start justify-between gap-4"><div><p className="text-[10px] uppercase tracking-wider text-gold">Customer details</p><h2 className="mt-1 font-serif text-2xl">{displayName(current)}</h2></div><button type="button" onClick={() => setSelected('')} className={buttonClass}>Close details</button></div>
+      <div className="mt-4 grid gap-3 text-sm sm:grid-cols-3"><p><span className="block text-[10px] uppercase text-muted">Email</span>{current.email || 'Not provided'}</p><p><span className="block text-[10px] uppercase text-muted">Phone</span>{current.phone || 'Not provided'}</p><p><span className="block text-[10px] uppercase text-muted">Booking count</span>{current.bookingCount}</p></div>
+      <h3 className="mt-5 font-serif text-lg">Latest bookings (up to five)</h3>
+      {current.recentBookings?.length ? <ul className="mt-2 divide-y divide-beige border-y border-beige">{current.recentBookings.map((booking) =>
+        <li key={booking.id} className="flex flex-wrap items-center justify-between gap-3 py-3"><div><p className="text-sm">{booking.reference} · {booking.serviceName}</p><p className="mt-1 text-xs text-muted">{dateLabel(booking.preferredDate)} · submitted {dateLabel(booking.submittedAt)}</p></div><Link to={`/admin/bookings/${booking.id}`} className="text-xs uppercase tracking-wider hover:text-gold">View booking</Link></li>)}</ul>
         : <p className="mt-2 text-sm text-muted">No booking history is available.</p>}
     </section>}
-    {loading ? <p role="status" className="py-8 text-sm text-muted">Loading customers…</p> : filtered.length ? <>
-      <p className="mb-3 text-xs text-muted">{filtered.length} customers</p>
+    {loading ? <p role="status" className="py-8 text-sm text-muted">Loading customers…</p> : customers.length ? <>
+      <p className="mb-3 text-xs text-muted">{total} customers</p>
       <DataTable className="hidden sm:block">
         <TableHead><th className="px-4 py-3">Customer</th><th className="px-4 py-3">Email</th><th className="px-4 py-3">Phone</th><th className="px-4 py-3">Bookings</th><th className="px-4 py-3">Most recent booking</th><th className="px-4 py-3" /></TableHead>
-        <tbody className="divide-y divide-beige">{filtered.map((customer) => <tr key={customer.accountEmail} className="hover:bg-cream/40"><TableCell className="font-medium">{customer.name}</TableCell><TableCell>{customer.email || 'Not provided'}</TableCell><TableCell>{customer.phone || 'Not provided'}</TableCell><TableCell>{customer.count}</TableCell><TableCell>{dateLabel(customer.mostRecent)}</TableCell><TableCell><button type="button" onClick={() => setSelected(customer.accountEmail)} className="inline-flex min-h-10 items-center gap-1 text-xs hover:text-gold"><Eye size={14} />Details</button></TableCell></tr>)}</tbody>
+        <tbody className="divide-y divide-beige">{customers.map((customer) => <tr key={customer.id} className="hover:bg-cream/40"><TableCell className="font-medium">{displayName(customer)}</TableCell><TableCell>{customer.email || 'Not provided'}</TableCell><TableCell>{customer.phone || 'Not provided'}</TableCell><TableCell>{customer.bookingCount}</TableCell><TableCell>{dateLabel(customer.mostRecentBookingAt)}</TableCell><TableCell><button type="button" onClick={() => setSelected(customer.id)} className="inline-flex min-h-10 items-center gap-1 text-xs hover:text-gold"><Eye size={14} />Details</button></TableCell></tr>)}</tbody>
       </DataTable>
-      <ul className="divide-y divide-beige border-y border-beige sm:hidden">{filtered.map((customer) => <li key={customer.accountEmail} className="py-4">
-        <div className="flex items-start justify-between gap-3"><div><p className="font-medium">{customer.name}</p><p className="mt-1 break-all text-xs text-muted">{customer.email || 'Not provided'}</p></div><span className="text-xs text-muted">{customer.count} bookings</span></div>
-        <p className="mt-2 text-xs text-muted">{customer.phone || 'Phone not provided'} · latest {dateLabel(customer.mostRecent)}</p>
-        <button type="button" onClick={() => setSelected(customer.accountEmail)} className="mt-2 inline-flex min-h-10 items-center gap-2 text-xs uppercase tracking-wider hover:text-gold"><Eye size={14} />Customer details</button>
+      <ul className="divide-y divide-beige border-y border-beige sm:hidden">{customers.map((customer) => <li key={customer.id} className="py-4">
+        <div className="flex items-start justify-between gap-3"><div><p className="font-medium">{displayName(customer)}</p><p className="mt-1 break-all text-xs text-muted">{customer.email || 'Not provided'}</p></div><span className="text-xs text-muted">{customer.bookingCount} bookings</span></div>
+        <p className="mt-2 text-xs text-muted">{customer.phone || 'Phone not provided'} · latest {dateLabel(customer.mostRecentBookingAt)}</p>
+        <button type="button" onClick={() => setSelected(customer.id)} className="mt-2 inline-flex min-h-10 items-center gap-2 text-xs uppercase tracking-wider hover:text-gold"><Eye size={14} />Customer details</button>
       </li>)}</ul>
-    </> : <EmptyState title={query ? 'No matching customers' : 'No customer records yet'} description={query ? 'Try a different search term.' : 'Customers will appear here when they submit a booking or create a demo customer profile.'} />}
+      <div className="mt-5 flex items-center justify-between gap-3">
+        <button type="button" disabled={page <= 1} onClick={() => { setPage((value) => Math.max(1, value - 1)); setSelected('') }} className={`${buttonClass} disabled:cursor-not-allowed disabled:opacity-50`}>Previous</button>
+        <p className="text-xs text-muted">Page {page} of {totalPages}</p>
+        <button type="button" disabled={page >= totalPages} onClick={() => { setPage((value) => Math.min(totalPages, value + 1)); setSelected('') }} className={`${buttonClass} disabled:cursor-not-allowed disabled:opacity-50`}>Next</button>
+      </div>
+    </> : <EmptyState title={query ? 'No matching customers' : 'No customer records yet'} description={query ? 'Try a different search term.' : 'Customers will appear here once they register an account.'} />}
   </div>
 }
 
@@ -515,7 +470,7 @@ function Dialog({ title, onClose, children, wide = false }) {
   </dialog>
 }
 
-function ImageUploadField({ id, value, onChange, onLoadingChange }) {
+function ImageUploadField({ id, value, onChange, onLoadingChange, onClear }) {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
@@ -527,9 +482,9 @@ function ImageUploadField({ id, value, onChange, onLoadingChange }) {
     onLoadingChange(true)
     setError('')
     try {
-      onChange(await prepareImageUpload(file, 1200))
+      await onChange(file)
     } catch (uploadError) {
-      setError(uploadError.message || 'The selected image could not be prepared.')
+      setError(uploadError.message || 'The selected image could not be uploaded.')
     } finally {
       setLoading(false)
       onLoadingChange(false)
@@ -539,45 +494,83 @@ function ImageUploadField({ id, value, onChange, onLoadingChange }) {
   return <div>
     <div className="flex flex-wrap items-center gap-3">
       <label htmlFor={id} className="inline-flex min-h-10 cursor-pointer items-center gap-2 border border-beige px-3 py-2 text-xs uppercase tracking-wider transition hover:border-gold">
-        <FileUp aria-hidden="true" size={14} />{loading ? 'Preparing photo…' : 'Upload photo'}
+        <FileUp aria-hidden="true" size={14} />{loading ? 'Uploading…' : 'Upload photo'}
       </label>
       <input id={id} type="file" accept="image/jpeg,image/png,image/webp" onChange={chooseImage} disabled={loading} className="sr-only" />
-      {value && <button type="button" onClick={() => { onChange(''); setError('') }} className="inline-flex min-h-10 items-center gap-2 border border-beige px-3 py-2 text-xs uppercase tracking-wider transition hover:border-char"><Trash2 aria-hidden="true" size={13} />Remove photo</button>}
+      {value && <button type="button" onClick={() => { onClear(); setError('') }} className="inline-flex min-h-10 items-center gap-2 border border-beige px-3 py-2 text-xs uppercase tracking-wider transition hover:border-char"><Trash2 aria-hidden="true" size={13} />Remove photo</button>}
     </div>
-    <p className="mt-2 text-xs text-muted">JPEG, PNG, or WebP · up to 10 MB. Resized and saved in this browser.</p>
+    <p className="mt-2 text-xs text-muted">JPEG, PNG, or WebP · up to 5 MB. Uploaded to Cloudinary.</p>
     {error && <p role="alert" className="mt-2 text-xs text-red-800">{error}</p>}
   </div>
 }
 
-const emptyService = { name: '', description: '', imageRef: 'studio', active: true }
+const emptyService = { name: '', description: '', pricingType: 'CUSTOM', fixedPrice: '', currency: 'ETB', imageMediaId: null, imageUrl: '', imageRef: 'studio', active: true }
 export function AdminServices() {
-  const { records: services, error, loading } = useAdminCollection(loadServices)
+  const { services, error, loading, createService, updateService, deleteService, setActive, uploadImage } = useAdminServices()
   const [editing, setEditing] = useState(null)
   const [preview, setPreview] = useState(null)
   const [feedback, setFeedback] = useState('')
   const [actionError, setActionError] = useState('')
   const [imageLoading, setImageLoading] = useState(false)
 
-  function save(event) {
+  async function save(event) {
     event.preventDefault()
     try {
-      saveService(editing)
+      const payload = {
+        name: editing.name,
+        description: editing.description,
+        pricingType: editing.pricingType || 'CUSTOM',
+        currency: editing.currency || 'ETB',
+        imageMediaId: editing.imageMediaId || null,
+      }
+      if (payload.pricingType === 'FIXED') {
+        payload.fixedPrice = String(editing.fixedPrice || '').trim()
+      }
+      if (editing.id) {
+        await updateService(editing.id, payload)
+        const current = services.find((service) => service.id === editing.id)
+        if (current && current.active !== editing.active) {
+          await setActive(editing.id, editing.active)
+        }
+      } else {
+        await createService({ ...payload, active: editing.active })
+      }
       setEditing(null)
-      setFeedback('Service saved in the browser demo store.')
+      setFeedback('Service saved.')
       setActionError('')
     } catch (saveError) {
       setActionError(saveError.message || 'The service could not be saved.')
     }
   }
-  function remove(service) {
-    if (!window.confirm(`Delete “${service.name}” from the available services? Historical bookings will remain unchanged.`)) return
+  async function remove(service) {
+    if (!window.confirm(`Deactivate “${service.name}” from the available services? Historical bookings will remain unchanged.`)) return
     try {
-      deleteService(service.id)
-      setFeedback('Service removed from the active catalogue. Historical bookings were not changed.')
+      await deleteService(service.id)
+      setFeedback('Service deactivated. Historical bookings were not changed.')
       setActionError('')
     } catch (deleteError) {
-      setActionError(deleteError.message || 'The service could not be deleted.')
+      setActionError(deleteError.message || 'The service could not be deactivated.')
     }
+  }
+
+  async function handleServiceImageUpload(file) {
+    setImageLoading(true)
+    try {
+      const media = await uploadImage(file)
+      setEditing((current) => current && ({
+        ...current,
+        imageUrl: media.secureUrl,
+        imageMediaId: media.mediaId,
+      }))
+    } catch (uploadError) {
+      setActionError(uploadError.message || 'The image could not be uploaded.')
+    } finally {
+      setImageLoading(false)
+    }
+  }
+
+  function clearServiceImage() {
+    setEditing((current) => current && ({ ...current, imageUrl: '', imageMediaId: null }))
   }
 
   return <div>
@@ -590,7 +583,7 @@ export function AdminServices() {
       <tbody className="divide-y divide-beige">{services.map((service) => <tr key={service.id} className="hover:bg-cream/40">
         <TableCell className="min-w-44 font-medium">{service.name}</TableCell><TableCell className="min-w-52 max-w-lg text-muted">{service.description}</TableCell><TableCell><Badge status={service.active ? 'Active' : 'Inactive'} /></TableCell>
         <TableCell><div className="flex flex-wrap gap-2"><button type="button" onClick={() => setPreview(service)} className={buttonClass}><Eye size={13} />View</button><button type="button" onClick={() => setEditing({ ...service })} className={buttonClass}>Edit</button>
-          <button type="button" onClick={() => { try { saveService({ ...service, active: !service.active }); setFeedback(`Service ${service.active ? 'deactivated' : 'activated'} in this browser.`); setActionError('') } catch (saveError) { setActionError(saveError.message || 'Could not update service.') } }} className={buttonClass}>{service.active ? 'Deactivate' : 'Activate'}</button>
+          <button type="button" onClick={async () => { try { await setActive(service.id, !service.active); setFeedback(`Service ${service.active ? 'deactivated' : 'activated'}.`); setActionError('') } catch (saveError) { setActionError(saveError.message || 'Could not update service.') } }} className={buttonClass}>{service.active ? 'Deactivate' : 'Activate'}</button>
           <button type="button" onClick={() => remove(service)} className={buttonClass}>Delete</button></div></TableCell>
       </tr>)}</tbody>
     </DataTable> : <EmptyState title="No services configured" description="Add a service to make it available in the public and customer-facing service selectors." action={<button type="button" onClick={() => setEditing({ ...emptyService })} className={`${primaryButtonClass} mt-4`}>Add service</button>} />}
@@ -599,72 +592,149 @@ export function AdminServices() {
         {actionError && <Feedback error>{actionError}</Feedback>}
         <label className="block text-xs uppercase tracking-wider">Service name<input autoFocus required maxLength={100} value={editing.name} onChange={(event) => setEditing({ ...editing, name: event.target.value })} className={`${fieldClass} mt-1 normal-case tracking-normal`} /></label>
         <label className="block text-xs uppercase tracking-wider">Description<textarea required rows="4" maxLength={500} value={editing.description} onChange={(event) => setEditing({ ...editing, description: event.target.value })} className={`${fieldClass} mt-1 normal-case tracking-normal`} /></label>
-        <label className="block text-xs uppercase tracking-wider">Image reference or image URL<input value={isUploadedImage(editing.imageRef) ? '' : editing.imageRef} onChange={(event) => setEditing({ ...editing, imageRef: event.target.value })} placeholder="studio or https://…" className={`${fieldClass} mt-1 normal-case tracking-normal`} /></label>
-        <ImageUploadField id="service-image-upload" value={isUploadedImage(editing.imageRef) ? editing.imageRef : ''} onChange={(imageRef) => setEditing((current) => current && ({ ...current, imageRef: imageRef || 'studio' }))} onLoadingChange={setImageLoading} />
-        <div className="aspect-[4/3] overflow-hidden border border-beige"><Ph k={SERVICES_IMAGE_KEYS.includes(editing.imageRef) ? editing.imageRef : 'studio'} img={/^https?:\/\//i.test(editing.imageRef) || isUploadedImage(editing.imageRef) ? editing.imageRef : ''} label={`${editing.name || 'Service'} image preview`} /></div>
+        <label className="block text-xs uppercase tracking-wider">Pricing type<select value={editing.pricingType || 'CUSTOM'} onChange={(event) => setEditing({ ...editing, pricingType: event.target.value })} className={`${fieldClass} mt-1 normal-case tracking-normal`}><option value="CUSTOM">Custom quote</option><option value="FIXED">Fixed price</option></select></label>
+        {(editing.pricingType || 'CUSTOM') === 'FIXED' && <label className="block text-xs uppercase tracking-wider">Fixed price (ETB)<input required inputMode="decimal" value={editing.fixedPrice || ''} onChange={(event) => setEditing({ ...editing, fixedPrice: event.target.value })} placeholder="1500.00" className={`${fieldClass} mt-1 normal-case tracking-normal`} /></label>}
+        <ImageUploadField id="service-image-upload" value={editing.imageUrl || ''} onChange={handleServiceImageUpload} onLoadingChange={setImageLoading} onClear={clearServiceImage} />
+        <div className="aspect-[4/3] overflow-hidden border border-beige"><Ph k={SERVICES_IMAGE_KEYS.includes(editing.imageRef) ? editing.imageRef : 'studio'} img={editing.imageUrl || ''} label={`${editing.name || 'Service'} image preview`} /></div>
+        <p className="text-xs leading-5 text-muted">Upload a photo for this service card. Removing the photo restores the default preview image.</p>
         <label className="flex min-h-11 items-center gap-3 text-sm"><input type="checkbox" checked={editing.active} onChange={(event) => setEditing({ ...editing, active: event.target.checked })} className="h-4 w-4 accent-[#C6A16A]" />Available on the public site</label>
         <div className="flex flex-wrap justify-end gap-3 border-t border-beige pt-4"><button type="button" onClick={() => setEditing(null)} className={buttonClass}>Cancel</button><button type="submit" disabled={imageLoading} className={`${primaryButtonClass} disabled:cursor-wait disabled:opacity-60`}>Save service</button></div>
       </form>
     </Dialog>}
     {preview && <Dialog title={preview.name} onClose={() => setPreview(null)}>
-      <div className="aspect-[4/3] overflow-hidden"><Ph k={SERVICES_IMAGE_KEYS.includes(preview.imageRef) ? preview.imageRef : 'studio'} img={/^https?:\/\//i.test(preview.imageRef) || isUploadedImage(preview.imageRef) ? preview.imageRef : ''} label={preview.name} /></div>
+      <div className="aspect-[4/3] overflow-hidden"><Ph k={SERVICES_IMAGE_KEYS.includes(preview.imageRef) ? preview.imageRef : 'studio'} img={preview.imageUrl || ''} label={preview.name} /></div>
       <p className="mt-4 text-sm leading-6 text-muted">{preview.description}</p><p className="mt-3 text-xs text-muted">Status: {preview.active ? 'Active' : 'Inactive'}</p>
     </Dialog>}
   </div>
 }
 
-const emptyProject = { title: '', category: PORTFOLIO_CATEGORIES[0], imageRef: 'studio', imageUrl: '', description: '', published: false }
+const emptyProject = { title: '', category: PORTFOLIO_CATEGORIES[0], imageRef: 'studio', imageUrl: '', description: '', published: false, mediaId: null, featured: false }
 export function AdminPortfolio() {
-  const { records: projects, error, loading } = useAdminCollection(loadPortfolio)
+  const { projects, error, loading, createProject, updateProject, deleteProject, setPublished, bulkSetPublished, uploadImage } = useAdminPortfolio()
   const [editing, setEditing] = useState(null)
   const [preview, setPreview] = useState(null)
   const [feedback, setFeedback] = useState('')
   const [actionError, setActionError] = useState('')
   const [imageLoading, setImageLoading] = useState(false)
+  const [bulkConfirm, setBulkConfirm] = useState(null)
+  const [bulkLoading, setBulkLoading] = useState(false)
+  const publishedCount = projects.filter((project) => project.published).length
+  const unpublishedCount = projects.length - publishedCount
 
-  function save(event) {
+  async function handleImageUpload(file) {
+    setImageLoading(true)
+    try {
+      const media = await uploadImage(file)
+      setEditing((current) => current && ({
+        ...current,
+        imageUrl: media.secureUrl,
+        mediaId: media.mediaId,
+      }))
+    } catch (uploadError) {
+      setActionError(uploadError.message || 'The image could not be uploaded.')
+    } finally {
+      setImageLoading(false)
+    }
+  }
+
+  function clearImage() {
+    setEditing((current) => current && ({
+      ...current,
+      imageUrl: '',
+      mediaId: null,
+    }))
+  }
+
+  async function save(event) {
     event.preventDefault()
     try {
-      savePortfolioProject(editing)
+      const projectData = {
+        title: editing.title,
+        description: editing.description,
+        category: editing.category,
+        imageUrl: editing.imageUrl || '',
+        mediaId: editing.mediaId,
+        published: editing.published,
+        featured: editing.featured,
+      }
+      if (!projectData.mediaId) {
+        throw new Error('An uploaded image is required. Please upload a photo before saving.')
+      }
+      if (editing.id) {
+        await updateProject(editing.id, projectData)
+      } else {
+        await createProject(projectData)
+      }
       setEditing(null)
-      setFeedback('Portfolio project saved in this browser. Public gallery content is synchronized.')
+      setFeedback('Portfolio project saved.')
       setActionError('')
     } catch (saveError) {
       setActionError(saveError.message || 'The project could not be saved.')
     }
   }
-  function remove(project) {
-    if (!window.confirm(`Delete “${project.title}” from the portfolio? This cannot be undone in this browser demo.`)) return
+  async function remove(project) {
+    if (!window.confirm(`Delete "${project.title}" from the portfolio? This cannot be undone.`)) return
     try {
-      deletePortfolioProject(project.id)
-      setFeedback('Portfolio project removed from this browser demo.')
+      await deleteProject(project.id)
+      setFeedback('Portfolio project deleted.')
       setActionError('')
     } catch (deleteError) {
       setActionError(deleteError.message || 'The project could not be deleted.')
     }
   }
-  function togglePublication(project) {
+  async function togglePublication(project) {
     try {
-      savePortfolioProject({ ...project, published: !project.published })
-      setFeedback(`Project ${project.published ? 'unpublished' : 'published'} in the public gallery.`)
+      await setPublished(project.id, !project.published)
+      setFeedback(`Project ${project.published ? 'unpublished' : 'published'}.`)
       setActionError('')
     } catch (saveError) {
       setActionError(saveError.message || 'The publication status could not be changed.')
     }
   }
 
+  async function confirmBulk() {
+    if (bulkLoading || !bulkConfirm) return
+    const target = bulkConfirm === 'publish'
+    setBulkLoading(true)
+    setActionError('')
+    try {
+      const response = await bulkSetPublished(target)
+      const updated = response.updated ?? 0
+      if (target) {
+        setFeedback(updated ? `Published ${updated} project${updated === 1 ? '' : 's'}.` : 'No eligible unpublished projects to publish.')
+      } else {
+        setFeedback(updated ? `Unpublished ${updated} project${updated === 1 ? '' : 's'}.` : 'No published projects to unpublish.')
+      }
+      setBulkConfirm(null)
+    } catch (bulkError) {
+      setActionError(bulkError.message || 'The projects could not be updated.')
+      setBulkConfirm(null)
+    } finally {
+      setBulkLoading(false)
+    }
+  }
+
   return <div>
-    <Heading title="Portfolio" action={<button type="button" onClick={() => setEditing({ ...emptyProject })} className={primaryButtonClass}><Plus size={15} />Add project</button>}>
-      Published projects appear in the public gallery. Uploaded photos are resized and stored in this browser demo.
+    <Heading title="Portfolio" action={<div className="flex flex-wrap gap-2">
+      <button type="button" disabled={loading || bulkLoading || !unpublishedCount} onClick={() => { setFeedback(''); setActionError(''); setBulkConfirm('publish') }} className={`${buttonClass} disabled:cursor-not-allowed disabled:opacity-50`}>Publish All</button>
+      <button type="button" disabled={loading || bulkLoading || !publishedCount} onClick={() => { setFeedback(''); setActionError(''); setBulkConfirm('unpublish') }} className={`${buttonClass} disabled:cursor-not-allowed disabled:opacity-50`}>Unpublish All</button>
+      <button type="button" onClick={() => setEditing({ ...emptyProject })} className={primaryButtonClass}><Plus size={15} />Add project</button>
+    </div>}>
+      Published projects appear in the public gallery.
     </Heading>
+    <div className="mb-5 flex flex-wrap gap-x-5 gap-y-1 text-sm text-muted" role="status">
+      <span>Total projects: <strong className="text-char">{projects.length}</strong></span>
+      <span>Published: <strong className="text-char">{publishedCount}</strong></span>
+      <span>Unpublished: <strong className="text-char">{unpublishedCount}</strong></span>
+    </div>
     {error && <Feedback error>{error}</Feedback>}{feedback && <Feedback>{feedback}</Feedback>}{actionError && <Feedback error>{actionError}</Feedback>}
     {loading ? <p role="status" className="py-8 text-sm text-muted">Loading portfolio…</p> : projects.length ? <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
       {projects.map((project) => <article key={project.id} className="border border-beige bg-white/30">
-        <div className="aspect-[4/3] overflow-hidden"><Ph k={project.imageRef} img={project.imageUrl} label={`${project.title} preview`} /></div>
+        <div className="aspect-[4/3] overflow-hidden"><Ph k={project.imageRef || project.mediaId || 'studio'} img={project.imageUrl} label={`${project.title} preview`} /></div>
         <div className="p-4">
           <div className="flex items-start justify-between gap-3"><div><p className="text-[10px] uppercase tracking-wider text-gold">{project.category}</p><h2 className="mt-1 font-serif text-xl">{project.title}</h2></div><Badge status={project.published ? 'Published' : 'Unpublished'} /></div>
           <p className="mt-2 line-clamp-2 text-sm text-muted">{project.description}</p>
-          <div className="mt-4 flex flex-wrap gap-2"><button type="button" onClick={() => setPreview(project)} className={buttonClass}><Eye size={13} />Preview</button><button type="button" onClick={() => setEditing({ ...project })} className={buttonClass}>Edit</button>
+          <div className="mt-4 flex flex-wrap gap-2"><button type="button" onClick={() => setPreview(project)} className={buttonClass}><Eye size={13} />Preview</button><button type="button" onClick={() => setEditing({ ...project, imageRef: project.imageRef || project.mediaId || 'studio', imageUrl: project.imageUrl || '', mediaId: project.mediaId })} className={buttonClass}>Edit</button>
             <button type="button" onClick={() => togglePublication(project)} className={buttonClass}>{project.published ? 'Unpublish' : 'Publish'}</button><button type="button" onClick={() => remove(project)} className={buttonClass}>Delete</button></div>
         </div>
       </article>)}
@@ -677,16 +747,26 @@ export function AdminPortfolio() {
           <label className="block text-xs uppercase tracking-wider">Category<select required value={editing.category} onChange={(event) => setEditing({ ...editing, category: event.target.value })} className={`${fieldClass} mt-1 normal-case tracking-normal`}>{PORTFOLIO_CATEGORIES.map((category) => <option key={category}>{category}</option>)}</select></label>
           <label className="block text-xs uppercase tracking-wider">Short description<textarea required maxLength={300} rows="3" value={editing.description} onChange={(event) => setEditing({ ...editing, description: event.target.value })} className={`${fieldClass} mt-1 normal-case tracking-normal`} /></label>
           <label className="block text-xs uppercase tracking-wider">Image URL (optional)<input type="url" value={isUploadedImage(editing.imageUrl) ? '' : editing.imageUrl} onChange={(event) => setEditing({ ...editing, imageUrl: event.target.value })} placeholder="https://…" className={`${fieldClass} mt-1 normal-case tracking-normal`} /></label>
-          <ImageUploadField id="portfolio-image-upload" value={isUploadedImage(editing.imageUrl) ? editing.imageUrl : ''} onChange={(imageUrl) => setEditing((current) => current && ({ ...current, imageUrl }))} onLoadingChange={setImageLoading} />
+          <ImageUploadField id="portfolio-image-upload" value={isUploadedImage(editing.imageUrl) ? editing.imageUrl : editing.imageUrl} onChange={handleImageUpload} onLoadingChange={setImageLoading} onClear={clearImage} />
           <label className="block text-xs uppercase tracking-wider">Preview fallback<select value={editing.imageRef} onChange={(event) => setEditing({ ...editing, imageRef: event.target.value })} className={`${fieldClass} mt-1 normal-case tracking-normal`}>{SERVICES_IMAGE_KEYS.map((key) => <option key={key}>{key}</option>)}</select></label>
           <label className="flex min-h-11 items-center gap-3 text-sm"><input type="checkbox" checked={editing.published} onChange={(event) => setEditing({ ...editing, published: event.target.checked })} className="h-4 w-4 accent-[#C6A16A]" />Published in public gallery</label>
+          <label className="flex min-h-11 items-center gap-3 text-sm"><input type="checkbox" checked={editing.featured} onChange={(event) => setEditing({ ...editing, featured: event.target.checked })} className="h-4 w-4 accent-[#C6A16A]" />Featured in gallery</label>
         </div>
         <div><p className="mb-2 text-xs uppercase tracking-wider">Image preview</p><div className="aspect-[4/3] overflow-hidden border border-beige"><Ph k={editing.imageRef} img={editing.imageUrl} label="Selected project image preview" /></div><p className="mt-2 text-xs leading-5 text-muted">If the image URL is empty or fails to load, the selected preview image is used.</p></div>
         <div className="flex flex-wrap justify-end gap-3 border-t border-beige pt-4 md:col-span-2"><button type="button" onClick={() => setEditing(null)} className={buttonClass}>Cancel</button><button type="submit" disabled={imageLoading} className={`${primaryButtonClass} disabled:cursor-wait disabled:opacity-60`}>Save project</button></div>
       </form>
     </Dialog>}
+    {bulkConfirm && <Dialog title={bulkConfirm === 'publish' ? 'Publish all projects?' : 'Unpublish all projects?'} onClose={() => { if (!bulkLoading) setBulkConfirm(null) }}>
+      <p className="text-sm leading-6 text-muted">{bulkConfirm === 'publish'
+        ? `Are you sure you want to publish all eligible portfolio projects? They will become visible to public visitors. ${unpublishedCount} unpublished project${unpublishedCount === 1 ? '' : 's'} will be checked.`
+        : 'Are you sure you want to unpublish all published portfolio projects? They will no longer be visible to public visitors.'}</p>
+      <div className="mt-6 flex flex-wrap justify-end gap-3">
+        <button type="button" disabled={bulkLoading} onClick={() => setBulkConfirm(null)} className={`${buttonClass} disabled:cursor-not-allowed disabled:opacity-50`}>Cancel</button>
+        <button type="button" disabled={bulkLoading} onClick={confirmBulk} className={`${primaryButtonClass} disabled:cursor-not-allowed disabled:opacity-50`}>{bulkLoading ? (bulkConfirm === 'publish' ? 'Publishing…' : 'Unpublishing…') : (bulkConfirm === 'publish' ? 'Publish all' : 'Unpublish all')}</button>
+      </div>
+    </Dialog>}
     {preview && <Dialog title={preview.title} onClose={() => setPreview(null)} wide>
-      <div className="mx-auto aspect-[4/3] max-h-[55vh] max-w-2xl overflow-hidden"><Ph k={preview.imageRef} img={preview.imageUrl} label={preview.title} /></div>
+      <div className="mx-auto aspect-[4/3] max-h-[55vh] max-w-2xl overflow-hidden"><Ph k={preview.imageRef || preview.mediaId || 'studio'} img={preview.imageUrl} label={preview.title} /></div>
       <p className="mt-4 text-[10px] uppercase tracking-wider text-gold">{preview.category} · {preview.published ? 'Published' : 'Unpublished'}</p><p className="mt-2 text-sm leading-6 text-muted">{preview.description}</p>
     </Dialog>}
   </div>

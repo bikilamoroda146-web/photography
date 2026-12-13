@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-const uuidSchema = z.string().uuid('Invalid UUID format.').nullable()
+const uuidSchema = z.string().uuid('Invalid UUID format.')
 
 export const createPortfolioProjectSchema = z
   .object({
@@ -29,6 +29,12 @@ export const updatePortfolioProjectSchema = z
   )
 
 export const updatePortfolioPublishedSchema = z
+  .object({
+    published: z.boolean(),
+  })
+  .strict()
+
+export const bulkUpdatePortfolioPublishedSchema = z
   .object({
     published: z.boolean(),
   })

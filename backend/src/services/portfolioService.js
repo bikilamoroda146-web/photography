@@ -3,6 +3,7 @@ import {
   createPortfolioProjectSchema,
   updatePortfolioProjectSchema,
   updatePortfolioPublishedSchema,
+  bulkUpdatePortfolioPublishedSchema,
 } from '../validation/portfolioSchemas.js'
 
 function notFound(message = 'Portfolio project not found') {
@@ -94,16 +95,14 @@ export async function createPortfolioProject(data) {
 
   const { title, description, category, mediaId, published, featured } = parsed.data
 
-  if (mediaId) {
-    const media = await prisma.media.findUnique({
-      where: { id: mediaId },
-    })
-    if (!media) {
-      throw badRequest('Invalid mediaId: media record not found.')
-    }
-    if (media.kind !== 'photo') {
-      throw badRequest('Invalid mediaId: media must be a photo.')
-    }
+  const media = await prisma.media.findUnique({
+    where: { id: mediaId },
+  })
+  if (!media) {
+    throw badRequest('Invalid mediaId: media record not found.')
+  }
+  if (media.kind !== 'photo') {
+    throw badRequest('Invalid mediaId: media must be a photo.')
   }
 
   const project = await prisma.photo.create({
@@ -111,7 +110,7 @@ export async function createPortfolioProject(data) {
       title: title.trim(),
       description: description.trim(),
       category: category.trim(),
-      mediaId: mediaId ?? null,
+      mediaId,
       published: published ?? false,
       featured: featured ?? false,
     },
@@ -202,6 +201,42 @@ export async function updatePortfolioPublishedStatus(id, published) {
   })
 
   return serializePortfolioProject(updated)
+}
+
+export async function bulkUpdatePortfolioPublishedStatus(publishedInput) {
+  const parsed = bulkUpdatePortfolioPublishedSchema.safeParse({ published: publishedInput })
+  if (!parsed.success) {
+    throw badRequest(parsed.error.issues[0].message)
+  }
+  const { published } = parsed.data
+
+  return prisma.$transaction(async (tx) => {
+    if (!published) {
+      const result = await tx.photo.updateMany({
+        where: { published: true },
+        data: { published: false },
+      })
+      return { updated: result.count, published: false }
+    }
+
+    const candidates = await tx.photo.findMany({
+      where: { published: false, media: { kind: 'photo' } },
+      select: { id: true, media: { select: { secureUrl: true } } },
+    })
+    const eligibleIds = candidates
+      .filter((project) => project.media?.secureUrl?.trim())
+      .map((project) => project.id)
+
+    if (!eligibleIds.length) {
+      return { updated: 0, published: true }
+    }
+
+    const result = await tx.photo.updateMany({
+      where: { id: { in: eligibleIds }, published: false },
+      data: { published: true },
+    })
+    return { updated: result.count, published: true }
+  })
 }
 
 export async function deletePortfolioProject(id) {

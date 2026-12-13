@@ -1,30 +1,62 @@
-import { useEffect, useState } from 'react'
-import { bookingEvents, getBookings } from '../services/bookingService'
+import { useEffect, useState, useCallback } from 'react'
+import {
+  listCustomerBookings,
+  createBooking as apiCreateBooking,
+  getCustomerBooking,
+  cancelCustomerBooking,
+  updateCustomerBookingDetails,
+} from '../services/bookingApiService'
 
 export default function useBookings(email) {
   const [bookings, setBookings] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
-  useEffect(() => {
-    function refresh() {
-      try {
-        setBookings(getBookings(email))
-        setError('')
-      } catch (loadError) {
-        setError(loadError.message || 'Bookings could not be loaded.')
-      } finally {
-        setLoading(false)
-      }
+  const fetchBookings = useCallback(async () => {
+    if (!email) {
+      setBookings([])
+      setLoading(false)
+      return
     }
-    refresh()
-    window.addEventListener(bookingEvents.changed, refresh)
-    window.addEventListener('storage', refresh)
-    return () => {
-      window.removeEventListener(bookingEvents.changed, refresh)
-      window.removeEventListener('storage', refresh)
+    try {
+      setLoading(true)
+      const response = await listCustomerBookings()
+      setBookings(response.bookings || [])
+      setError('')
+    } catch (loadError) {
+      setError(loadError.message || 'Bookings could not be loaded.')
+      setBookings([])
+    } finally {
+      setLoading(false)
     }
   }, [email])
 
-  return { bookings, loading, error }
+  useEffect(() => {
+    fetchBookings()
+  }, [fetchBookings])
+
+  const createBooking = async (data) => {
+    const response = await apiCreateBooking(data)
+    const newBooking = response.booking
+    setBookings((prev) => [newBooking, ...prev])
+    return newBooking
+  }
+
+  const cancelBooking = async (bookingId) => {
+    const response = await cancelCustomerBooking(bookingId)
+    const updatedBooking = response.booking
+    setBookings((prev) => prev.map((b) => (b.id === bookingId ? updatedBooking : b)))
+    return updatedBooking
+  }
+
+  const updateBookingDetails = async (bookingId, data) => {
+    const response = await updateCustomerBookingDetails(bookingId, data)
+    const updatedBooking = response.booking
+    setBookings((prev) => prev.map((b) => (b.id === bookingId ? updatedBooking : b)))
+    return updatedBooking
+  }
+
+  const refetch = fetchBookings
+
+  return { bookings, loading, error, createBooking, cancelBooking, updateBookingDetails, refetch }
 }

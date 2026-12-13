@@ -11,6 +11,21 @@ vi.mock('../../../src/services/serviceService.js', () => ({
   updateServiceActiveStatus: vi.fn(),
 }))
 
+vi.mock('../../../src/services/cloudinaryService.js', () => ({
+  validateImageFile: vi.fn(),
+  uploadImage: vi.fn(),
+  deleteImage: vi.fn(),
+}))
+
+vi.mock('../../../src/lib/prisma.js', () => ({
+  prisma: {
+    media: {
+      create: vi.fn(),
+      delete: vi.fn(),
+    },
+  },
+}))
+
 vi.mock('../../../src/middleware/originValidation.js', () => ({
   validateOrigin: (req, res, next) => next(),
 }))
@@ -43,6 +58,8 @@ import {
   updateService,
   updateServiceActiveStatus,
 } from '../../../src/services/serviceService.js'
+import { validateImageFile, uploadImage, deleteImage } from '../../../src/services/cloudinaryService.js'
+import { prisma } from '../../../src/lib/prisma.js'
 
 function createAppWithUser(user) {
   const app = express()
@@ -368,5 +385,132 @@ describe('Service Routes', () => {
       expect(res.status).toBe(400)
       expect(res.body.error).toBe('Bad Request')
     })
+  })
+})
+
+describe('POST /admin/services/upload', () => {
+  const validFile = {
+    buffer: Buffer.from('fake-image-data'),
+  }
+
+  beforeEach(() => {
+    vi.resetAllMocks()
+    validateImageFile.mockReturnValue(true)
+    uploadImage.mockResolvedValue({
+      publicId: 'test-service-public-id',
+      url: 'http://cloudinary.com/service.jpg',
+      secureUrl: 'https://cloudinary.com/service.jpg',
+      mimeType: 'image/jpeg',
+      sizeBytes: 1024 * 1024,
+      width: 1920,
+      height: 1080,
+    })
+    prisma.media.create.mockResolvedValue({
+      id: 'media-1',
+      publicId: 'test-service-public-id',
+      url: 'http://cloudinary.com/service.jpg',
+      secureUrl: 'https://cloudinary.com/service.jpg',
+      mimeType: 'image/jpeg',
+      sizeBytes: 1024 * 1024,
+      width: 1920,
+      height: 1080,
+      kind: 'service',
+      createdAt: new Date(),
+    })
+  })
+
+  it('uploads image and creates Media record with kind service for admin', async () => {
+    const app = createAppWithUser({ id: 'admin-1', role: 'ADMIN' })
+    const res = await request(app)
+      .post('/admin/services/upload')
+      .attach('image', validFile.buffer, 'test.jpg')
+
+    expect(res.status).toBe(201)
+    expect(res.body.ok).toBe(true)
+    expect(res.body.media.mediaId).toBe('media-1')
+    expect(res.body.media.secureUrl).toBe('https://cloudinary.com/service.jpg')
+    expect(uploadImage).toHaveBeenCalledWith(validFile.buffer, expect.objectContaining({
+      folder: 'sami-photography/services',
+      public_id: expect.stringMatching(/^service_admin-1_\d+$/),
+    }))
+    expect(prisma.media.create).toHaveBeenCalledWith({
+      data: {
+        publicId: 'test-service-public-id',
+        url: 'http://cloudinary.com/service.jpg',
+        secureUrl: 'https://cloudinary.com/service.jpg',
+        mimeType: 'image/jpeg',
+        sizeBytes: 1024 * 1024,
+        width: 1920,
+        height: 1080,
+        kind: 'service',
+      },
+    })
+  })
+
+  it('returns 400 when no image provided', async () => {
+    validateImageFile.mockImplementation((file) => {
+      if (!file) throw new Error('No image file provided.')
+      return true
+    })
+
+    const app = createAppWithUser({ id: 'admin-1', role: 'ADMIN' })
+    const res = await request(app).post('/admin/services/upload')
+
+    expect(res.status).toBe(400)
+    expect(res.body.error).toBe('Request Error')
+    expect(validateImageFile).toHaveBeenCalledWith(undefined)
+  })
+
+  it('returns 400 for invalid MIME type', async () => {
+    validateImageFile.mockImplementation(() => {
+      throw new Error('Only JPEG, PNG, and WebP images are allowed.')
+    })
+
+    const app = createAppWithUser({ id: 'admin-1', role: 'ADMIN' })
+    const res = await request(app)
+      .post('/admin/services/upload')
+      .attach('image', Buffer.from('fake'), 'test.gif')
+
+    expect(res.status).toBe(400)
+    expect(res.body.error).toBe('Request Error')
+    expect(res.body.message).toBe('Only JPEG, PNG, and WebP images are allowed.')
+    expect(uploadImage).not.toHaveBeenCalled()
+  })
+
+  it('returns 403 for non-admin user', async () => {
+    const app = createAppWithUser({ id: 'user-1', role: 'CUSTOMER' })
+    const res = await request(app)
+      .post('/admin/services/upload')
+      .attach('image', validFile.buffer, 'test.jpg')
+
+    expect(res.status).toBe(403)
+    expect(res.body.error).toBe('Forbidden')
+    expect(uploadImage).not.toHaveBeenCalled()
+  })
+
+  it('handles Cloudinary upload failure', async () => {
+    uploadImage.mockRejectedValue(new Error('Cloudinary upload failed.'))
+
+    const app = createAppWithUser({ id: 'admin-1', role: 'ADMIN' })
+    const res = await request(app)
+      .post('/admin/services/upload')
+      .attach('image', validFile.buffer, 'test.jpg')
+
+    expect(res.status).toBe(500)
+    expect(res.body.error).toBe('Internal Server Error')
+    expect(prisma.media.create).not.toHaveBeenCalled()
+  })
+
+  it('handles database creation failure and cleans up Cloudinary', async () => {
+    prisma.media.create.mockRejectedValue(new Error('Database error'))
+
+    const app = createAppWithUser({ id: 'admin-1', role: 'ADMIN' })
+    const res = await request(app)
+      .post('/admin/services/upload')
+      .attach('image', validFile.buffer, 'test.jpg')
+
+    expect(res.status).toBe(500)
+    expect(res.body.error).toBe('Internal Server Error')
+    expect(deleteImage).toHaveBeenCalledWith('test-service-public-id')
   })
 })

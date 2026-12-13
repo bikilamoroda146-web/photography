@@ -72,6 +72,171 @@ async function main() {
       } else {
         console.log('Admin account already exists; skipped.')
       }
+
+      // Portfolio: Media records (fake Cloudinary publicIds for seed data)
+      const portfolioMediaData = [
+        {
+          publicId: 'sami-photography/seed/portraits-together',
+          url: 'https://res.cloudinary.com/demo/image/upload/sami-photography/seed/portraits-together.jpg',
+          secureUrl: 'https://res.cloudinary.com/demo/image/upload/sami-photography/seed/portraits-together.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: 2048000,
+          width: 1920,
+          height: 2560,
+          kind: 'photo',
+        },
+        {
+          publicId: 'sami-photography/seed/community-gathering',
+          url: 'https://res.cloudinary.com/demo/image/upload/sami-photography/seed/community-gathering.jpg',
+          secureUrl: 'https://res.cloudinary.com/demo/image/upload/sami-photography/seed/community-gathering.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: 3145000,
+          width: 2560,
+          height: 1920,
+          kind: 'photo',
+        },
+        {
+          publicId: 'sami-photography/seed/wedding-portrait',
+          url: 'https://res.cloudinary.com/demo/image/upload/sami-photography/seed/wedding-portrait.jpg',
+          secureUrl: 'https://res.cloudinary.com/demo/image/upload/sami-photography/seed/wedding-portrait.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: 2856000,
+          width: 1920,
+          height: 2560,
+          kind: 'photo',
+        },
+        {
+          publicId: 'sami-photography/seed/worship-service',
+          url: 'https://res.cloudinary.com/demo/image/upload/sami-photography/seed/worship-service.jpg',
+          secureUrl: 'https://res.cloudinary.com/demo/image/upload/sami-photography/seed/worship-service.jpg',
+          mimeType: 'image/jpeg',
+          sizeBytes: 2560000,
+          width: 2560,
+          height: 1920,
+          kind: 'photo',
+        },
+      ]
+
+      for (const m of portfolioMediaData) {
+        const existing = await tx.media.findUnique({ where: { publicId: m.publicId } })
+        if (!existing) {
+          await tx.media.create({ data: m })
+          console.log(`Media created: ${m.publicId}`)
+        } else {
+          console.log(`Media already exists: ${m.publicId}`)
+        }
+      }
+
+      // Portfolio: Photo records (published: true)
+      const portfolioProjects = [
+        {
+          title: 'Portraits Together',
+          description: 'Two students pose together against a neutral backdrop, capturing genuine connection.',
+          category: 'Portraits',
+          published: true,
+          featured: true,
+          mediaPublicId: 'sami-photography/seed/portraits-together',
+        },
+        {
+          title: 'A Community Gathering',
+          description: 'A community gathers beside a fountain, shared moments in afternoon light.',
+          category: 'Events',
+          published: true,
+          featured: false,
+          mediaPublicId: 'sami-photography/seed/community-gathering',
+        },
+        {
+          title: 'Wedding Portrait',
+          description: 'A newlywed couple shares a quiet moment during golden hour.',
+          category: 'Weddings',
+          published: true,
+          featured: true,
+          mediaPublicId: 'sami-photography/seed/wedding-portrait',
+        },
+        {
+          title: 'Worship Service',
+          description: 'A worshipper raises her hands during a gathering, captured with reverence.',
+          category: 'Events',
+          published: true,
+          featured: false,
+          mediaPublicId: 'sami-photography/seed/worship-service',
+        },
+      ]
+
+      const createdMedia = await tx.media.findMany({
+        where: { publicId: { startsWith: 'sami-photography/seed/' } },
+      })
+      const mediaByPublicId = Object.fromEntries(createdMedia.map((m) => [m.publicId, m.id]))
+
+      for (const p of portfolioProjects) {
+        const mediaId = mediaByPublicId[p.mediaPublicId]
+        if (!mediaId) {
+          console.warn(`Media not found for ${p.mediaPublicId}, skipping photo: ${p.title}`)
+          continue
+        }
+        const existing = await tx.photo.findFirst({ where: { title: p.title } })
+        if (!existing) {
+          await tx.photo.create({
+            data: {
+              title: p.title,
+              description: p.description,
+              category: p.category,
+              mediaId,
+              published: p.published,
+              featured: p.featured,
+            },
+          })
+          console.log(`Photo created: ${p.title}`)
+        } else {
+          console.log(`Photo already exists: ${p.title}`)
+        }
+      }
+
+      // Services: 4 active services with CUSTOM pricing (no fixed price)
+      const services = [
+        {
+          name: 'Portrait Photography',
+          description: 'Professional portrait sessions for individuals, families, and professionals. Studio or on-location.',
+          pricingType: 'CUSTOM',
+          fixedPrice: null,
+          currency: 'ETB',
+          active: true,
+        },
+        {
+          name: 'Wedding Photography',
+          description: 'Full-day wedding coverage including preparation, ceremony, and reception. Custom packages available.',
+          pricingType: 'CUSTOM',
+          fixedPrice: null,
+          currency: 'ETB',
+          active: true,
+        },
+        {
+          name: 'Event Photography',
+          description: 'Corporate events, conferences, and private celebrations. Candid and formal coverage.',
+          pricingType: 'CUSTOM',
+          fixedPrice: null,
+          currency: 'ETB',
+          active: true,
+        },
+        {
+          name: 'Commercial Photography',
+          description: 'Product, branding, and marketing photography for businesses. Studio and lifestyle shoots.',
+          pricingType: 'CUSTOM',
+          fixedPrice: null,
+          currency: 'ETB',
+          active: true,
+        },
+      ]
+
+      for (const s of services) {
+        const existing = await tx.service.findUnique({ where: { name: s.name } })
+        if (!existing) {
+          await tx.service.create({ data: s })
+          console.log(`Service created: ${s.name}`)
+        } else {
+          console.log(`Service already exists: ${s.name}`)
+        }
+      }
     })
   } finally {
     await prisma.$disconnect()

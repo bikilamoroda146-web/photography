@@ -6,6 +6,7 @@ import {
   createPortfolioProject,
   updatePortfolioProject,
   updatePortfolioPublishedStatus,
+  bulkUpdatePortfolioPublishedStatus,
   deletePortfolioProject,
   serializePortfolioProject,
 } from '../../../src/services/portfolioService.js'
@@ -57,7 +58,7 @@ const mockProjects = [
     title: 'Draft Project',
     description: 'Wedding day coverage.',
     category: 'Weddings',
-    mediaId: null,
+    mediaId: 'media-2',
     published: false,
     featured: true,
     createdAt: new Date('2026-01-01'),
@@ -219,17 +220,16 @@ describe('portfolioService.js', () => {
       expect(result.imageUrl).toBe('https://cloudinary.com/new.jpg')
     })
 
-    it('creates project with null mediaId', async () => {
-      const data = { ...validData, mediaId: null }
-      mockedPrisma.photo.create.mockResolvedValue({
-        id: 'photo-new', ...data, createdAt: new Date(), updatedAt: new Date(), media: null,
+    it('throws 400 for missing mediaId', async () => {
+      await expect(createPortfolioProject({ ...validData, mediaId: undefined })).rejects.toMatchObject({
+        statusCode: 400,
       })
+    })
 
-      const result = await createPortfolioProject(data)
-
-      expect(mockedPrisma.media.findUnique).not.toHaveBeenCalled()
-      expect(result.mediaId).toBeNull()
-      expect(result.imageUrl).toBeNull()
+    it('throws 400 for null mediaId', async () => {
+      await expect(createPortfolioProject({ ...validData, mediaId: null })).rejects.toMatchObject({
+        statusCode: 400,
+      })
     })
 
     it('throws 400 for invalid mediaId (not found)', async () => {
@@ -259,7 +259,7 @@ describe('portfolioService.js', () => {
 
   describe('updatePortfolioProject', () => {
     const existingProject = {
-      id: 'photo-1', title: 'Old Title', category: 'Portraits', published: true, featured: false, mediaId: null, description: 'Old desc', createdAt: new Date(), updatedAt: new Date(),
+      id: 'photo-1', title: 'Old Title', category: 'Portraits', published: true, featured: false, mediaId: 'media-1', description: 'Old desc', createdAt: new Date(), updatedAt: new Date(),
     }
 
     it('updates project title', async () => {
@@ -293,17 +293,12 @@ describe('portfolioService.js', () => {
       expect(result.imageUrl).toBe('https://cloudinary.com/updated.jpg')
     })
 
-    it('sets mediaId to null', async () => {
+    it('throws 400 for null mediaId', async () => {
       mockedPrisma.photo.findUnique.mockResolvedValue(existingProject)
-      mockedPrisma.photo.update.mockResolvedValue({
-        ...existingProject, mediaId: null, updatedAt: new Date(), media: null,
+
+      await expect(updatePortfolioProject('photo-1', { mediaId: null })).rejects.toMatchObject({
+        statusCode: 400,
       })
-
-      const result = await updatePortfolioProject('photo-1', { mediaId: null })
-
-      expect(mockedPrisma.media.findUnique).not.toHaveBeenCalled()
-      expect(result.mediaId).toBeNull()
-      expect(result.imageUrl).toBeNull()
     })
 
     it('throws 400 for empty update', async () => {
@@ -334,7 +329,7 @@ describe('portfolioService.js', () => {
 
   describe('updatePortfolioPublishedStatus', () => {
     const existingProject = {
-      id: 'photo-1', title: 'Test', category: 'Portraits', published: false, featured: false, mediaId: null, description: 'Desc', createdAt: new Date(), updatedAt: new Date(),
+      id: 'photo-1', title: 'Test', category: 'Portraits', published: false, featured: false, mediaId: 'media-1', description: 'Desc', createdAt: new Date(), updatedAt: new Date(),
     }
 
     it('publishes a project', async () => {
@@ -373,6 +368,100 @@ describe('portfolioService.js', () => {
     })
   })
 
+  describe('bulkUpdatePortfolioPublishedStatus', () => {
+    function mockTransaction({ candidates = [], updatedCount = 0 } = {}) {
+      const tx = {
+        photo: {
+          findMany: vi.fn().mockResolvedValue(candidates),
+          updateMany: vi.fn().mockResolvedValue({ count: updatedCount }),
+        },
+      }
+      mockedPrisma.$transaction.mockImplementation(async (callback) => callback(tx))
+      return tx
+    }
+
+    it('publishes only eligible unpublished projects and returns accurate count', async () => {
+      const tx = mockTransaction({
+        candidates: [
+          { id: 'photo-2', media: { secureUrl: 'https://cloudinary.com/2.jpg' } },
+          { id: 'photo-4', media: { secureUrl: 'https://cloudinary.com/4.jpg' } },
+          { id: 'photo-5', media: { secureUrl: '' } },
+          { id: 'photo-6', media: null },
+        ],
+        updatedCount: 2,
+      })
+
+      const result = await bulkUpdatePortfolioPublishedStatus(true)
+
+      expect(result).toEqual({ updated: 2, published: true })
+      expect(tx.photo.findMany).toHaveBeenCalledWith({
+        where: { published: false, media: { kind: 'photo' } },
+        select: { id: true, media: { select: { secureUrl: true } } },
+      })
+      expect(tx.photo.updateMany).toHaveBeenCalledWith({
+        where: { id: { in: ['photo-2', 'photo-4'] }, published: false },
+        data: { published: true },
+      })
+    })
+
+    it('returns 0 and does not update when no eligible unpublished projects exist', async () => {
+      const tx = mockTransaction({ candidates: [], updatedCount: 0 })
+
+      const result = await bulkUpdatePortfolioPublishedStatus(true)
+
+      expect(result).toEqual({ updated: 0, published: true })
+      expect(tx.photo.updateMany).not.toHaveBeenCalled()
+    })
+
+    it('is idempotent: a repeat publish request updates nothing more', async () => {
+      const tx = mockTransaction({
+        candidates: [{ id: 'photo-2', media: { secureUrl: 'https://cloudinary.com/2.jpg' } }],
+        updatedCount: 1,
+      })
+
+      const first = await bulkUpdatePortfolioPublishedStatus(true)
+      tx.photo.findMany.mockResolvedValue([])
+      const second = await bulkUpdatePortfolioPublishedStatus(true)
+
+      expect(first).toEqual({ updated: 1, published: true })
+      expect(second).toEqual({ updated: 0, published: true })
+      expect(tx.photo.updateMany).toHaveBeenCalledTimes(1)
+    })
+
+    it('unpublishes all currently published projects and returns accurate count', async () => {
+      const tx = mockTransaction({ updatedCount: 3 })
+
+      const result = await bulkUpdatePortfolioPublishedStatus(false)
+
+      expect(result).toEqual({ updated: 3, published: false })
+      expect(tx.photo.updateMany).toHaveBeenCalledWith({
+        where: { published: true },
+        data: { published: false },
+      })
+      expect(tx.photo.findMany).not.toHaveBeenCalled()
+    })
+
+    it('returns 0 when unpublishing an empty portfolio', async () => {
+      mockTransaction({ updatedCount: 0 })
+
+      const result = await bulkUpdatePortfolioPublishedStatus(false)
+
+      expect(result).toEqual({ updated: 0, published: false })
+    })
+
+    it('rejects invalid published values', async () => {
+      await expect(bulkUpdatePortfolioPublishedStatus('true')).rejects.toMatchObject({ statusCode: 400 })
+      await expect(bulkUpdatePortfolioPublishedStatus()).rejects.toMatchObject({ statusCode: 400 })
+    })
+
+    it('propagates database errors', async () => {
+      mockedPrisma.$transaction.mockRejectedValue(new Error('Database error'))
+
+      await expect(bulkUpdatePortfolioPublishedStatus(true)).rejects.toThrow('Database error')
+      await expect(bulkUpdatePortfolioPublishedStatus(false)).rejects.toThrow('Database error')
+    })
+  })
+
   describe('deletePortfolioProject', () => {
     const mediaRecord = {
       id: 'media-1',
@@ -382,7 +471,7 @@ describe('portfolioService.js', () => {
 
     it('deletes a project without media', async () => {
       const projectWithoutMedia = {
-        id: 'photo-1', title: 'Test', category: 'Portraits', published: true, featured: false, mediaId: null, description: 'Desc', createdAt: new Date(), updatedAt: new Date(), media: null,
+        id: 'photo-1', title: 'Test', category: 'Portraits', published: true, featured: false, mediaId: 'media-1', description: 'Desc', createdAt: new Date(), updatedAt: new Date(), media: null,
       }
       mockedPrisma.photo.findUnique.mockResolvedValue(projectWithoutMedia)
       mockedPrisma.$transaction.mockImplementation(async (callback) => {
@@ -497,7 +586,7 @@ describe('portfolioService.js', () => {
 
     it('handles database failure during deletion', async () => {
       const projectWithoutMedia = {
-        id: 'photo-1', title: 'Test', category: 'Portraits', published: true, featured: false, mediaId: null, description: 'Desc', createdAt: new Date(), updatedAt: new Date(), media: null,
+        id: 'photo-1', title: 'Test', category: 'Portraits', published: true, featured: false, mediaId: 'media-1', description: 'Desc', createdAt: new Date(), updatedAt: new Date(), media: null,
       }
       mockedPrisma.photo.findUnique.mockResolvedValue(projectWithoutMedia)
       mockedPrisma.$transaction.mockRejectedValue(new Error('Database error'))

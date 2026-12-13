@@ -79,6 +79,28 @@ export async function verifyEmailToken(token) {
   }
 }
 
+export async function resendVerificationEmail({ email }) {
+  const normalized = email.trim().toLowerCase()
+  const user = await prisma.user.findFirst({ where: { email: normalized } })
+  if (!user || user.emailVerifiedAt) {
+    return { ok: true }
+  }
+  const token = generateVerificationToken()
+  const tokenHash = hashToken(token)
+  const expiresAt = new Date(Date.now() + 24 * 60 * 60 * 1000)
+  await prisma.$transaction(async (tx) => {
+    await tx.emailVerificationToken.updateMany({
+      where: { userId: user.id, usedAt: null },
+      data: { usedAt: new Date() },
+    })
+    await tx.emailVerificationToken.create({
+      data: { userId: user.id, tokenHash, expiresAt },
+    })
+  })
+  await sendVerificationEmail(normalized, token)
+  return { ok: true }
+}
+
 export async function loginCustomer({ email, password }) {
   const normalized = email.trim().toLowerCase()
   const user = await prisma.user.findFirst({ where: { email: normalized } })
