@@ -4,12 +4,13 @@ import {
   Bell, BriefcaseBusiness, CalendarDays, ChevronLeft, ChevronRight, CloudUpload, ExternalLink, Image,
   LayoutDashboard, LogOut, Mail, Menu, Search, Settings, Tags, Users, X,
 } from 'lucide-react'
-import { endDemoAdminSession, getDemoAdminSession } from '../services/adminSessionService'
+import { useAuth } from '../contexts/AuthContext'
 
 const navigation = [
   { to: '/admin', label: 'Overview', icon: LayoutDashboard, end: true },
   { to: '/admin/photos', label: 'Photo Gallery', icon: Image },
   { to: '/admin/upload', label: 'Upload Photos', icon: CloudUpload },
+  { to: '/admin/portfolio', label: 'Manage Portfolio', icon: Image },
   { to: '/admin/categories', label: 'Categories', icon: Tags },
   { to: '/admin/products', label: 'Products & services', icon: BriefcaseBusiness },
   { to: '/admin/inquiries', label: 'Customer Inquiries', icon: Mail },
@@ -30,14 +31,7 @@ export default function AdminLayout() {
   const drawerWasOpen = useRef(false)
   const location = useLocation()
   const navigate = useNavigate()
-  let session
-  let sessionError = ''
-
-  try {
-    session = getDemoAdminSession()
-  } catch (error) {
-    sessionError = error.message || 'The admin demo session could not be read.'
-  }
+  const { user, loading, logout, error } = useAuth()
 
   useEffect(() => {
     if (!mobileOpen) {
@@ -72,24 +66,29 @@ export default function AdminLayout() {
 
   useEffect(() => setMobileOpen(false), [location.pathname])
 
-  if (sessionError) return <main className="grid min-h-screen place-items-center px-5 text-center"><div className="max-w-md">
-    <h1 className="font-serif text-2xl text-char">Admin demo unavailable</h1>
-    <p role="alert" className="mt-3 text-sm leading-6 text-muted">{sessionError}</p>
+  if (loading) return <main className="grid min-h-screen place-items-center px-5 text-center"><div className="max-w-md">
+    <h1 className="font-serif text-2xl text-char">Loading admin session…</h1>
     <Link to="/" className="mt-5 inline-block min-h-10 pt-2 text-xs uppercase tracking-wider underline underline-offset-4">Return to the public site</Link>
   </div></main>
-  if (!session || session.role !== 'admin') return <Navigate to="/admin/signin" replace state={{ from: location.pathname }} />
+  if (error) return <main className="grid min-h-screen place-items-center px-5 text-center"><div className="max-w-md">
+    <h1 className="font-serif text-2xl text-char">Admin session unavailable</h1>
+    <p role="alert" className="mt-3 text-sm leading-6 text-muted">{error}</p>
+    <Link to="/" className="mt-5 inline-block min-h-10 pt-2 text-xs uppercase tracking-wider underline underline-offset-4">Return to the public site</Link>
+  </div></main>
+  if (!user || user.role !== 'admin') return <Navigate to="/admin/signin" replace state={{ from: location.pathname }} />
 
   function signOut() {
-    if (!window.confirm('Sign out of this simulated admin session?')) return
+    if (!window.confirm('Sign out of this admin session?')) return
     try {
-      endDemoAdminSession()
+      logout()
       navigate('/admin/signin', { replace: true })
-    } catch (error) {
-      setSignOutError(error.message || 'Unable to sign out.')
+    } catch (signOutError) {
+      setSignOutError(signOutError.message || 'Unable to sign out.')
     }
   }
 
-  return <div className="min-h-screen bg-ivory md:flex">
+  return (
+    <div className="min-h-screen bg-ivory md:flex">
     {mobileOpen && <button type="button" aria-label="Close admin navigation" onClick={() => setMobileOpen(false)} className="fixed inset-0 z-40 bg-rich/60 md:hidden" />}
     <aside ref={sidebar} id="admin-navigation" className={`fixed inset-y-0 left-0 z-50 w-[min(84vw,280px)] flex-col bg-char text-ivory transition-all duration-200 md:sticky md:top-0 md:h-screen md:translate-x-0 ${mobileOpen ? 'flex translate-x-0' : 'hidden md:flex'} ${collapsed ? 'md:w-[76px]' : 'md:w-60'}`}>
       <div className="flex min-h-[76px] items-center justify-between border-b border-white/10 px-5">
@@ -140,10 +139,11 @@ export default function AdminLayout() {
       </header>
       <main className="mx-auto w-full max-w-[1500px] px-4 py-6 sm:px-7 sm:py-8 lg:px-10 lg:py-9">
         <p className="mb-7 border-l-2 border-gold bg-cream px-3 py-2 text-xs leading-5 text-muted">
-          Frontend demo only · Admin sessions and photo changes are stored in this browser and are not shared with other visitors or devices. Uploaded image files use browser storage. Shared online updates require a backend or online storage; this demo is not secure authorization.
+          Your admin session is managed by the server. Studio data is synchronized through the backend API.
         </p>
         <Outlet context={{ pathname: location.pathname, adminSearch, setAdminSearch }} />
       </main>
     </div>
   </div>
+  )
 }

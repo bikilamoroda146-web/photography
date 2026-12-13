@@ -1,5 +1,3 @@
-import { getDemoSession } from './customerService'
-
 const BOOKINGS_KEY = 'sami_demo_bookings_v1'
 const BOOKINGS_CHANGED = 'sami:bookings-changed'
 const BOOKING_STATUSES = ['Pending', 'Confirmed', 'Completed', 'Cancelled', 'Rejected']
@@ -93,9 +91,8 @@ export function getBooking(bookingId, email) {
   return getBookings(email).find((booking) => booking.id === bookingId) || null
 }
 
-export function createBooking(fields) {
-  const session = getDemoSession()
-  if (!session) throw new Error('Your demo session has expired. Please sign in again.')
+export function createBooking(email, fields) {
+  if (!email) throw new Error('Your session has expired. Please sign in again.')
   const bookings = readBookings()
   let reference
   do {

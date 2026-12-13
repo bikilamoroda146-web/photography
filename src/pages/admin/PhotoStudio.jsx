@@ -5,7 +5,7 @@ import {
   ImagePlus, LayoutGrid, ListFilter, Pencil, Plus, Search, Star, Trash2, Upload, X,
 } from 'lucide-react'
 import { PORTFOLIO_CATEGORIES } from '../../services/portfolioService'
-import { addPhotos, deletePhoto, updatePhoto } from '../../services/photoStorageService'
+import { addPhotos, deletePhoto, publishPhotoToPortfolio, updatePhoto } from '../../services/photoStorageService'
 import { usePhotoLibrary } from '../../hooks/usePhotoLibrary'
 
 const CATEGORIES = PORTFOLIO_CATEGORIES
@@ -33,14 +33,24 @@ function MetricCard({ label, value, detail, icon: Icon }) {
   </article>
 }
 
-function StatusPill({ published }) {
-  return <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-medium uppercase tracking-[.12em] ${published ? 'bg-[#E8EFE7] text-[#405D45]' : 'bg-[#F1E8D8] text-[#76592D]'}`}>
-    <span className={`h-1.5 w-1.5 rounded-full ${published ? 'bg-[#66856A]' : 'bg-gold'}`} />
-    {published ? 'Published' : 'Draft'}
+function portfolioStatus(photo) {
+  if (photo.portfolioStatus === 'published' && photo.portfolioProjectId) return { label: 'Published', published: true }
+  if (photo.portfolioStatus === 'draft' && photo.portfolioProjectId) return { label: 'Backend draft', published: false }
+  if (photo.portfolioStatus === 'media-uploaded') return { label: 'Upload complete · needs retry', published: false }
+  if (photo.portfolioStatus === 'failed') return { label: 'Sync failed', published: false }
+  return { label: 'Saved locally', published: false }
+}
+
+function StatusPill({ photo }) {
+  const status = portfolioStatus(photo)
+  return <span className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-medium uppercase tracking-[.12em] ${status.published ? 'bg-[#E8EFE7] text-[#405D45]' : 'bg-[#F1E8D8] text-[#76592D]'}`}>
+    <span className={`h-1.5 w-1.5 rounded-full ${status.published ? 'bg-[#66856A]' : 'bg-gold'}`} />
+    {status.label}
   </span>
 }
 
-function PhotoCard({ photo, onEdit, onDelete }) {
+function PhotoCard({ photo, onEdit, onDelete, onPublish }) {
+  const status = portfolioStatus(photo)
   return <article className="group overflow-hidden border border-[#E5DED2] bg-white transition hover:border-[#CBB991]">
     <div className="relative aspect-[4/3] overflow-hidden bg-[#E9E3D9]">
       {photo.src ? <img src={photo.src} alt={`${photo.title}: ${photo.description}`} loading="lazy" className="h-full w-full object-cover transition duration-500 group-hover:scale-[1.025]" />
@@ -50,7 +60,8 @@ function PhotoCard({ photo, onEdit, onDelete }) {
     <div className="p-3.5 sm:p-4">
       <div className="flex items-start justify-between gap-3"><div className="min-w-0"><h2 className="truncate font-serif text-lg text-char">{photo.title}</h2><p className="mt-1 text-[10px] uppercase tracking-[.12em] text-muted">{photo.category}</p></div></div>
       <p className="mt-2 line-clamp-2 min-h-9 text-xs leading-5 text-muted">{photo.description}</p>
-      <div className="mt-3 flex items-center justify-between gap-2 border-t border-[#EEE9E0] pt-3"><StatusPill published={photo.published} /><div className="flex gap-1">
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-[#EEE9E0] pt-3"><StatusPill photo={photo} /><div className="flex gap-1">
+        {!status.published && <button type="button" onClick={() => onPublish(photo)} className="inline-flex min-h-9 items-center gap-1 border border-[#D9CDBB] px-2 text-[9px] uppercase tracking-[.08em] text-char hover:border-[#B49668]">Publish to Portfolio</button>}
         <button type="button" onClick={() => onEdit(photo)} aria-label={`Edit ${photo.title}`} className="grid h-9 w-9 place-items-center text-muted hover:bg-[#F1EBDD] hover:text-char"><Pencil size={15} /></button>
         <button type="button" onClick={() => onDelete(photo)} aria-label={`Delete ${photo.title}`} className="grid h-9 w-9 place-items-center text-muted hover:bg-red-50 hover:text-red-800"><Trash2 size={15} /></button>
       </div></div>
@@ -90,9 +101,9 @@ function PhotoDialog({ photo, onClose, onSave }) {
     event.target.value = ''
     if (!selectedFiles.length) return
     const invalid = selectedFiles.find((file) => !['image/jpeg', 'image/png', 'image/webp'].includes(file.type)
-      || file.size > 10 * 1024 * 1024)
+      || file.size > 5 * 1024 * 1024)
     if (invalid) {
-      setFileError(`${invalid.name}: choose a JPEG, PNG, or WebP image under 10 MB.`)
+      setFileError(`${invalid.name}: choose a JPEG, PNG, or WebP image under 5 MB.`)
       return
     }
     setFiles(isEditing ? selectedFiles.slice(0, 1) : selectedFiles)
@@ -141,7 +152,7 @@ function PhotoDialog({ photo, onClose, onSave }) {
         {shownImages.length ? <div className={`grid gap-3 ${shownImages.length > 1 ? 'grid-cols-2' : ''}`}>
           {shownImages.filter((image) => image.src).map(({ src, label }, index) => <div key={`${src}-${index}`} className="relative overflow-hidden bg-[#E9E3D9]"><img src={src} alt={`${label}${files[index - 1]?.name ? `: ${files[index - 1].name}` : ''}`} className="aspect-[4/3] w-full object-cover" /><span className="absolute bottom-2 left-2 bg-rich/75 px-2 py-1 text-[9px] uppercase tracking-wider text-white">{label}</span></div>)}
         </div> : <div className="grid min-h-56 place-items-center border border-dashed border-[#BCA782] bg-white/65 px-5 text-center">
-          <div><ImagePlus aria-hidden="true" size={28} className="mx-auto text-[#987A4D]" /><p className="mt-3 font-serif text-lg">{isEditing ? 'Current photo' : 'Choose images to preview'}</p><p className="mt-1 text-xs text-muted">JPEG, PNG, or WebP · up to 10 MB each</p></div>
+          <div><ImagePlus aria-hidden="true" size={28} className="mx-auto text-[#987A4D]" /><p className="mt-3 font-serif text-lg">{isEditing ? 'Current photo' : 'Choose images to preview'}</p><p className="mt-1 text-xs text-muted">JPEG, PNG, or WebP · up to 5 MB each</p></div>
         </div>}
         <label className={`${buttonClass} mt-4 w-full cursor-pointer justify-center`}><CloudUpload size={14} />{files.length ? 'Choose different image(s)' : isEditing ? 'Replace photo' : 'Choose photo(s)'}
           <input type="file" accept="image/jpeg,image/png,image/webp" multiple={!isEditing} onChange={chooseFiles} className="sr-only" />
@@ -162,7 +173,7 @@ function PhotoDialog({ photo, onClose, onSave }) {
         </label>
         <div className="mt-5 space-y-3 border-y border-[#E5DED2] py-4">
           <label className="flex min-h-8 items-center gap-3 text-sm text-char"><input type="checkbox" checked={featured} onChange={(event) => setFeatured(event.target.checked)} className="h-4 w-4 accent-[#C6A16A]" /><Star size={14} className="text-[#947346]" />Featured photo</label>
-          <label className="flex min-h-8 items-center gap-3 text-sm text-char"><input type="checkbox" checked={published} onChange={(event) => setPublished(event.target.checked)} className="h-4 w-4 accent-[#C6A16A]" /><Check size={14} className="text-[#55705A]" />Published in public portfolio</label>
+          <label className="flex min-h-8 items-center gap-3 text-sm text-char"><input type="checkbox" checked={published} onChange={(event) => setPublished(event.target.checked)} className="h-4 w-4 accent-[#C6A16A]" /><Check size={14} className="text-[#55705A]" />Publish in public portfolio after backend save</label>
         </div>
         <div className="mt-5 flex flex-wrap justify-end gap-2">
           <button type="button" disabled={saving} onClick={onClose} className={buttonClass}>Cancel</button>
@@ -200,7 +211,7 @@ function DeleteDialog({ photo, onClose, onConfirm }) {
     className="m-auto w-[min(92vw,430px)] border border-[#DED4C4] bg-[#FAF8F3] p-6 text-char shadow-2xl backdrop:bg-rich/65 sm:p-7">
     <p className="text-[9px] uppercase tracking-[.18em] text-[#947346]">Confirm deletion</p>
     <h2 id="delete-photo-title" className="mt-2 font-serif text-2xl">Delete this photo?</h2>
-    <p className="mt-2 text-sm leading-6 text-muted">“{photo.title}” will be removed from this browser’s photo library and public portfolio. This cannot be undone.</p>
+    <p className="mt-2 text-sm leading-6 text-muted">“{photo.title}” will be removed from this browser’s local photo library. Any backend portfolio record remains unchanged.</p>
     {error && <p role="alert" className="mt-4 text-sm text-red-800">{error}</p>}
     <div className="mt-6 flex justify-end gap-2">
       <button type="button" disabled={deleting} onClick={onClose} className={buttonClass}>Cancel</button>
@@ -236,13 +247,23 @@ function PhotoGallery({ photos, loading, error, onRetry }) {
 
   async function saveNew(entries) {
     await addPhotos(entries)
-    setFeedback(`${entries.length} photo${entries.length === 1 ? '' : 's'} added to your library.`)
+    setFeedback(`${entries.length} photo${entries.length === 1 ? '' : 's'} saved locally and synchronized with the portfolio backend.`)
     setActionError('')
   }
   async function saveChanges(updated) {
     await updatePhoto(updated)
     setFeedback('Photo changes saved.')
     setActionError('')
+  }
+  async function publish(photo) {
+    try {
+      await publishPhotoToPortfolio(photo.id)
+      setFeedback(`“${photo.title}” is now confirmed as published in the public portfolio.`)
+      setActionError('')
+    } catch (publishError) {
+      setActionError(publishError.message || 'The photo could not be published to the portfolio.')
+      setFeedback('')
+    }
   }
   async function remove(photo) {
     await deletePhoto(photo.id)
@@ -262,7 +283,7 @@ function PhotoGallery({ photos, loading, error, onRetry }) {
     </div>
     <div className="mb-4 flex items-center justify-between border-y border-[#E5DED2] py-3 text-xs text-muted"><span>{loading ? 'Loading photos…' : `${filteredPhotos.length} ${filteredPhotos.length === 1 ? 'photo' : 'photos'}`}</span>{category !== 'All categories' && <button type="button" onClick={() => setCategory('All categories')} className="underline underline-offset-2">Clear category filter</button>}</div>
     {loading ? <p role="status" className="py-16 text-center text-sm text-muted">Loading your photo library…</p>
-      : filteredPhotos.length ? <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{filteredPhotos.map((photo) => <PhotoCard key={photo.id} photo={photo}
+      : filteredPhotos.length ? <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">{filteredPhotos.map((photo) => <PhotoCard key={photo.id} photo={photo} onPublish={publish}
         onEdit={(item) => { editorTrigger.current = document.activeElement; setEditing(item); setFeedback('') }}
         onDelete={(item) => { deleteTrigger.current = document.activeElement; setDeleting(item); setFeedback('') }} />)}</div>
         : <div className="border border-dashed border-[#D9CDBB] bg-white/40 px-5 py-16 text-center">
@@ -300,12 +321,12 @@ function Overview({ photos, loading, error }) {
         <div className="border border-[#E5DED2] bg-white/65 p-5 sm:p-6">
           <p className="text-[9px] uppercase tracking-[.18em] text-[#947346]">Library snapshot</p><h2 className="mt-1 font-serif text-2xl">Collection health</h2>
           <div className="mt-7 space-y-5">
-            {[['Photos with descriptions', photos.filter((photo) => photo.description.trim()).length], ['Featured selection', photos.filter((photo) => photo.featured).length], ['Published in portfolio', photos.filter((photo) => photo.published).length]].map(([label, count]) => {
+            {[['Photos with descriptions', photos.filter((photo) => photo.description.trim()).length], ['Featured selection', photos.filter((photo) => photo.featured).length], ['Published in portfolio', photos.filter((photo) => photo.portfolioStatus === 'published' && photo.portfolioProjectId).length]].map(([label, count]) => {
               const progress = photos.length ? Math.round((count / photos.length) * 100) : 0
               return <div key={label}><div className="mb-2 flex justify-between gap-2 text-xs"><span className="text-char">{label}</span><span className="text-muted">{count} of {photos.length}</span></div><div className="h-1.5 bg-[#EEE9E0]"><div className="h-full bg-[#BA9A68]" style={{ width: `${progress}%` }} /></div></div>
             })}
           </div>
-          <p className="mt-7 border-t border-[#E5DED2] pt-4 text-xs leading-5 text-muted">Photo details are saved in this browser. They are not shared across devices.</p>
+          <p className="mt-7 border-t border-[#E5DED2] pt-4 text-xs leading-5 text-muted">Local image copies remain in this browser. Backend-linked photos use the shared portfolio API and can be published publicly.</p>
         </div>
       </section>
       <section>
@@ -323,14 +344,14 @@ function UploadPhotos({ onAdd }) {
   const [adding, setAdding] = useState(false)
   const [feedback, setFeedback] = useState('')
   return <div>
-    <PageIntro eyebrow="Grow your visual library" title="Upload photos" description="Select one or more images, preview them, and add them to your portfolio."
+    <PageIntro eyebrow="Grow your visual library" title="Upload photos" description="Select one or more images, preview them, save a local copy, and synchronize them with the portfolio."
       action={<Link to="/admin/photos" className={`${buttonClass} border-0`}><ArrowRight size={14} className="rotate-180" />Back to gallery</Link>} />
     {feedback && <Feedback>{feedback}</Feedback>}
     <section className="border border-[#E5DED2] bg-white/70 p-5 sm:p-8">
       <div className="mx-auto grid min-h-72 max-w-2xl place-items-center border border-dashed border-[#BCA782] bg-[#F7F4ED] px-5 py-9 text-center">
-        <div><span className="mx-auto grid h-14 w-14 place-items-center rounded-full border border-[#D8CBB3] bg-white text-[#987A4D]"><CloudUpload aria-hidden="true" size={24} strokeWidth={1.5} /></span><h2 className="mt-5 font-serif text-2xl">Bring your work in</h2><p className="mt-2 text-sm text-muted">Choose JPEG, PNG, or WebP images up to 10 MB each.</p>
+        <div><span className="mx-auto grid h-14 w-14 place-items-center rounded-full border border-[#D8CBB3] bg-white text-[#987A4D]"><CloudUpload aria-hidden="true" size={24} strokeWidth={1.5} /></span><h2 className="mt-5 font-serif text-2xl">Bring your work in</h2><p className="mt-2 text-sm text-muted">Choose JPEG, PNG, or WebP images up to 5 MB each.</p>
           <button type="button" onClick={() => setAdding(true)} className={`${primaryButtonClass} mt-5`}><Upload size={14} />Choose photos</button>
-          <p className="mt-4 text-xs text-muted">Images are saved in IndexedDB; photo details are kept in localStorage.</p>
+          <p className="mt-4 text-xs text-muted">A local IndexedDB copy is kept for this browser. Portfolio publishing is confirmed separately by the backend.</p>
         </div>
       </div>
     </section>

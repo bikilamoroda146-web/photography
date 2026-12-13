@@ -8,6 +8,7 @@ import About from './pages/About'
 import Contact from './pages/Contact'
 import SignIn from './pages/SignIn'
 import SignUp from './pages/SignUp'
+import VerifyEmail from './pages/VerifyEmail'
 import {
   BookingDetails, Bookings, BookSession, Dashboard, Profile, Settings,
 } from './pages/Customer'
@@ -32,6 +33,7 @@ export default function App() {
         <Route path="/" element={<Home />} /><Route path="/portfolio" element={<Portfolio />} />
         <Route path="/services" element={<Services />} /><Route path="/about" element={<About />} />
         <Route path="/contact" element={<Contact />} />
+        <Route path="/verify-email" element={<VerifyEmail />} />
         <Route path="*" element={<div className="grid min-h-screen place-items-center text-center"><h1 className="font-serif text-4xl">Page not found</h1></div>} />
       </Route>
       <Route path="/signin" element={<SignIn />} />
