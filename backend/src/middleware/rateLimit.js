@@ -4,8 +4,14 @@ import Redis from 'ioredis'
 import { env } from '../config/env.js'
 
 let redisClient = null
+let redisConnectPromise = null
+
 if (env.NODE_ENV === 'production') {
-  redisClient = new Redis(env.REDIS_URL, { lazyConnect: true, maxRetriesPerRequest: 1 })
+  redisClient = new Redis(env.REDIS_URL, {
+    lazyConnect: true,
+    maxRetriesPerRequest: 1,
+  })
+
   redisClient.on('error', (err) => {
     console.error('Redis error:', err.message)
   })
@@ -78,14 +84,82 @@ export const resetPasswordConfirmLimiter = rateLimit({
 })
 
 export async function connectRateLimitRedis() {
-  if (redisClient) {
-    await redisClient.connect()
+  if (!redisClient) return
+
+  if (redisClient.status === 'ready') return
+
+  if (
+    redisClient.status === 'connecting' ||
+    redisClient.status === 'reconnecting' ||
+    redisClient.status === 'connect'
+  ) {
+    if (redisClient.status === 'ready') return
+
+    const reconnecting = redisClient.status === 'reconnecting'
+
+    return new Promise((resolve, reject) => {
+      let settled = false
+      const timeout = setTimeout(() => {
+        if (settled) return
+        settled = true
+        cleanup()
+        reject(new Error('Redis connection timed out.'))
+      }, 15000)
+
+      const onReady = () => {
+        if (settled) return
+        settled = true
+        clearTimeout(timeout)
+        cleanup()
+        resolve()
+      }
+      const onError = (err) => {
+        if (settled || reconnecting) return
+        settled = true
+        clearTimeout(timeout)
+        cleanup()
+        reject(err)
+      }
+      const onEnd = () => {
+        if (settled) return
+        settled = true
+        clearTimeout(timeout)
+        cleanup()
+        reject(new Error('Redis connection ended.'))
+      }
+      const cleanup = () => {
+        redisClient.off('ready', onReady)
+        redisClient.off('error', onError)
+        redisClient.off('end', onEnd)
+      }
+
+      redisClient.once('ready', onReady)
+      if (!reconnecting) redisClient.once('error', onError)
+      redisClient.once('end', onEnd)
+    })
   }
+
+  if (!redisConnectPromise) {
+    redisConnectPromise = redisClient.connect().finally(() => {
+      redisConnectPromise = null
+    })
+  }
+
+  return redisConnectPromise
 }
 
 export async function closeRateLimitRedis() {
-  if (redisClient) {
-    await redisClient.quit()
-    redisClient = null
+  if (!redisClient) return
+
+  const client = redisClient
+  redisClient = null
+  redisConnectPromise = null
+
+  if (client.status !== 'end' && client.status !== 'close') {
+    try {
+      await client.quit()
+    } catch {
+      client.disconnect()
+    }
   }
 }
