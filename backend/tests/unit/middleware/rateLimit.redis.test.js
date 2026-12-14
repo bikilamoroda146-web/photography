@@ -90,6 +90,46 @@ describe('rateLimit Redis lifecycle (production)', () => {
     mockClient.emit('error', new Error('boom'))
     await expect(promise).rejects.toThrow('boom')
   })
+
+  it('ignores temporary errors while reconnecting and resolves on ready', async () => {
+    vi.resetModules()
+    const mod = await import('../../../src/middleware/rateLimit.js')
+    mockClient.status = 'reconnecting'
+    const promise = mod.connectRateLimitRedis()
+    mockClient.emit('error', new Error('temporary'))
+    mockClient.status = 'ready'
+    mockClient.emit('ready')
+    await expect(promise).resolves.toBeUndefined()
+  })
+
+  it('rejects and cleans up listeners on terminal end event', async () => {
+    vi.resetModules()
+    const mod = await import('../../../src/middleware/rateLimit.js')
+    mockClient.status = 'reconnecting'
+    const promise = mod.connectRateLimitRedis()
+    mockClient.emit('end')
+    await expect(promise).rejects.toThrow('Redis connection ended.')
+    expect(mockClient.off).toHaveBeenCalledWith('ready', expect.any(Function))
+    expect(mockClient.off).toHaveBeenCalledWith('end', expect.any(Function))
+    expect(mockClient.off).toHaveBeenCalledWith('error', expect.any(Function))
+  })
+
+  it('times out and cleans up listeners if Redis never becomes ready', async () => {
+    vi.useFakeTimers()
+    try {
+      vi.resetModules()
+      const mod = await import('../../../src/middleware/rateLimit.js')
+      mockClient.status = 'connecting'
+      const promise = mod.connectRateLimitRedis()
+      vi.advanceTimersByTime(15000)
+      await expect(promise).rejects.toThrow('Redis connection timed out.')
+      expect(mockClient.off).toHaveBeenCalledWith('ready', expect.any(Function))
+      expect(mockClient.off).toHaveBeenCalledWith('end', expect.any(Function))
+      expect(mockClient.off).toHaveBeenCalledWith('error', expect.any(Function))
+    } finally {
+      vi.useRealTimers()
+    }
+  })
   it('prevents duplicate concurrent connection attempts', async () => {
     let resolveConnect
     mockClient.status = 'wait'
